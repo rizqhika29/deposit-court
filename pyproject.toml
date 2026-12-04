@@ -1,0 +1,17 @@
+[project]
+name = "deposit-court"
+version = "0.1.0"
+description = "DepositCourt: tenant-credible rental deposit adjudication enforced by GenLayer consensus."
+requires-python = ">=3.12"
+
+[tool.pytest.ini_options]
+testpaths = ["tests/direct"]
+addopts = "-q"
+markers = [
+    "integration: tests requiring a running GenLayer network (run with gltest)",
+]
+
+[tool.pyright]
+include = ["contracts"]
+exclude = [".venv", "tests"]
+pythonVersion = "3.12"

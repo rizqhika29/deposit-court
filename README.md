@@ -1,0 +1,239 @@
+# DepositCourt
+
+**A small-claims court for rental security deposits, enforced by GenLayer consensus.**
+
+A landlord opens a lease with the written deposit standard and move-in evidence. The
+tenant funds the deposit. At move-out the tenant records the condition, the landlord
+files an itemized deduction claim, and the tenant either accepts or contests it. When
+the parties cannot agree, GenLayer validators adjudicate every claimed item against
+the standard and the evidence, and the contract settles a bounded, itemized award.
+
+No landlord can unilaterally keep a deposit, and no tenant can stonewall a justified
+claim: the ruling is produced by independent validators, capped by deterministic rules
+that the model cannot override, and paid out through a pull model that cannot strand
+funds.
+
+## Why GenLayer
+
+Deposit disputes are judgment calls over messy evidence: condition reports, photographs,
+rent ledgers, a written standard, a rebuttal. No ordinary smart contract can read any of
+it, and an ordinary oracle would just move the trust problem somewhere else.
+
+DepositCourt uses the GenLayer adjudication layer for exactly that judgment:
+`gl.nondet.web.render` fetches the evidence, an LLM applies an explicit rubric to it, and
+independently re-running validators must agree on stable fields before the ruling is
+accepted. Deterministic code then converts the ruling into money with hard caps.
+
+## How a case moves
+
+```
+open -> active -> checkout -> claimed -> disputed -> resolved -> final
+          |          |          |                     |
+          |          |          |                     +-- appeal (once, bonded)
+          |          |          +-- accept_claim / default_claim --> final
+          |          +-- refund_expired (no claim filed) --> final
+          +-- cancel_lease --> cancelled
+```
+
+* **open**: landlord created the lease and published the standard.
+* **active**: tenant funded the exact deposit.
+* **checkout**: tenant recorded move-out evidence; the landlord has 30 days to claim.
+* **claimed**: landlord filed itemized items and evidence; the tenant has 14 days to respond.
+* **disputed**: tenant contested; anyone may now trigger `adjudicate`.
+* **resolved**: the ruling is stored; a party may appeal once within 7 days with a bond.
+* **final**: no further appeals; each party withdraws its payout.
+
+Missing the claim window lets the tenant take the full deposit (`refund_expired`).
+Missing the response window lets the landlord take the filed claim (`default_claim`).
+
+## Project layout
+
+```
+deposit-court/
+  contracts/deposit_court.py        the Intelligent Contract (v0.4 runner pin)
+  tests/direct/                     deterministic tests with mocked web + LLM
+  tests/integration/                consensus tests against a GenLayer network
+  deploy/deploy_deposit_court.py    deployment script (localnet/studionet/testnets)
+  scripts/localnet.py               localnet helper (start/stop/status/integration)
+  frontend/                         static SPA built on genlayer-js
+  docs/ARCHITECTURE.md              design, threat model, determinism checklist
+  gltest.config.yaml                network configuration for gltest
+```
+
+## Quickstart
+
+Requires Python 3.12+ and the `genlayer` CLI (`npm install -g genlayer`).
+
+```powershell
+python -m venv .venv
+.\.venv\Scripts\Activate.ps1
+pip install -r requirements.txt
+```
+
+### Direct tests (no network)
+
+Direct mode executes the contract inside the GenVM simulator with mocked web pages
+and a mocked adjudication model, so the whole state machine runs in milliseconds:
+
+```powershell
+.\.venv\Scripts\python.exe -m pytest tests/direct -q
+```
+
+### Deploy
+
+Copy `.env.example` to `.env`, add a funded key, then:
+
+```powershell
+.\.venv\Scripts\python.exe deploy/deploy_deposit_court.py --network studionet --json
+```
+
+The script quotes the current Studio fees, deploys with `args=[appeal_fee_atto]`, waits
+for finalization and prints the contract address.
+
+A live instance is deployed on **studionet** at
+`0x07d98db275c908C03780fc894E8c4A72fDCa5Ba9` with an appeal fee of
+`1000000000000000` atto (0.001 GEN). Paste that address into the frontend's Court
+settings to try the app; each deployment gets a fresh address, so re-run the command
+whenever the contract changes.
+
+### Integration tests (consensus)
+
+```powershell
+genlayer up --headless --numValidators 5     # localnet needs Docker Desktop + WSL2
+.\.venv\Scripts\python.exe -m pytest tests/integration -v -s --network localnet
+```
+
+On Studio networks use `--network studionet`. Each write quotes fees through
+`estimate_transaction_fees_for_write`, because Studio charges for execution. Methods
+that emit a GEN payout (`withdraw`; also `refund_expired` and `default_claim`) need a
+message-fee budget in the quote — the tests pass `totalMessageFees` for those calls,
+otherwise the child transfer is quoted below the network minimum.
+
+### Frontend
+
+`frontend/` is a static SPA with no build step:
+
+```powershell
+python -m http.server 8080 --directory frontend
+```
+
+Open <http://localhost:8080>, connect a wallet, paste the deployed contract address
+(stored in `localStorage`) and pick the network. The UI covers lease creation, joining,
+checkout, claims, rebuttal, adjudication, appeals, finalization and withdrawals, and
+shows each claimed item with its ruled percentage and awarded amount.
+
+## Contract API
+
+All amounts are integers in **atto GEN** (`1 GEN = 10^18` atto). Pass them as strings.
+JSON arguments are strings containing JSON arrays.
+
+### Writes
+
+| Method | Who | What |
+| --- | --- | --- |
+| `create_lease(tenant, property_ref, standards, move_in_evidence, deposit_atto) -> str` | anyone | Opens a lease and returns its id (`L0`, `L1`, ...). The caller becomes the landlord. |
+| `cancel_lease(lease_id)` | landlord | Cancels an unfunded lease. |
+| `join_lease(lease_id)` **payable** | designated tenant | Funds the lease with the exact deposit. |
+| `submit_checkout(lease_id, evidence, note)` | tenant | Records move-out condition and starts the 30-day claim window. |
+| `file_claim(lease_id, items, evidence, note)` | landlord | Files up to 12 itemized deduction items. |
+| `accept_claim(lease_id)` | tenant | Accepts the filed claim in full and settles at `final`. |
+| `contest_claim(lease_id, rebuttal, evidence)` | tenant | Escalates the case to `disputed`. |
+| `adjudicate(lease_id)` | anyone | Runs the nondeterministic adjudication and records the ruling. |
+| `appeal(lease_id)` **payable** | landlord or tenant | Re-adjudicates once inside the 7-day window; requires exactly the appeal fee. |
+| `finalize(lease_id)` | anyone | Closes a `resolved` lease after its appeal window. |
+| `refund_expired(lease_id)` | tenant | Takes the full deposit when no claim was filed within 30 days. |
+| `default_claim(lease_id)` | landlord | Takes the filed claim when the tenant did not respond within 14 days. |
+| `withdraw(lease_id)` | both parties | Transfers the caller party payout, once. |
+
+### Views
+
+| View | Returns |
+| --- | --- |
+| `get_lease(lease_id)` | The full lease record, including evidence, claim items, ruling items and withdrawal flags. |
+| `get_lease_ids(offset, limit)` | A page of lease ids (`limit` 1..50). |
+| `get_leases(offset, limit)` | A page of lease summaries. |
+| `get_court_stats()` | Lease counts by status, closed count, total withdrawn, policy constants. |
+| `get_party_record(role, address)` | Cases, filed value and payout for a landlord or tenant. |
+| `get_policy()` | The immutable rules: categories, limits, windows, percent step, tolerance. |
+
+### JSON shapes
+
+```json
+// evidence
+[{"url": "https://example.com/move-in", "kind": "page", "label": "Move-in report"}]
+
+// claim items
+[
+  {"id": "cabinet", "label": "Cracked kitchen cabinet door",
+   "category": "damage", "amount_atto": "500000000000000000"},
+  {"id": "rent", "label": "April rent outstanding",
+   "category": "unpaid_rent", "amount_atto": "400000000000000000"}
+]
+```
+
+Categories: `cleaning`, `damage`, `missing_item`, `unpaid_rent`, `utilities`, `other`.
+`cleaning`, `damage` and `missing_item` are physical and cannot survive a case where no
+claim evidence page could be read.
+
+## What consensus actually checks
+
+The leader proposes a ruling; validators re-run the same review and must agree on:
+
+* the evidence digest (SHA-256 over URL, kind, label, reachability, body hash);
+* the prompt-injection flag;
+* how many claim-evidence pages were reachable;
+* the exact list and order of item ids;
+* every verdict (`NONE`, `PARTIAL`, `FULL`);
+* every percentage within ±20 points.
+
+Prose and money are never compared. Money is computed from the agreed percentages by
+integer arithmetic, so `award_total + refund == deposit` holds by construction.
+
+## Deterministic guarantees
+
+* The model only returns percentages per claimed item, in 5% steps, never amounts.
+* An unknown or duplicated id is 0%; a missing id is 0%.
+* A prompt-injection signal caps every item at 50%.
+* If no claim-evidence page can be read, physical items are forced to 0%.
+* The total award can never exceed the filed claim or the deposit.
+* Only the recorded landlord or tenant can act on their side of a case.
+* Windows are enforced from the transaction timestamp, so every validator agrees.
+* Appeal bonds are refunded only when the appeal moves the award by at least 1% of the
+  deposit in the appellant favour; otherwise the bond goes to the other party.
+* Settlement never transfers on its own: it credits balances, and each party pulls.
+
+## Error handling
+
+Expected failures revert with a prefixed message:
+
+* `[EXPECTED] ...` for a court rule (invalid input, wrong party, closed window).
+* `[LLM_ERROR] ...` when the adjudication model returned unusable output.
+
+The frontend strips the prefix and shows the rest verbatim.
+
+## Testing
+
+```powershell
+.\.venv\Scripts\python.exe -m pytest tests/direct -q            # 44 deterministic tests
+.\.venv\Scripts\python.exe -m pytest tests/integration -v -s --network localnet
+```
+
+The direct suite covers the full lifecycle, every rejection path, the adjudication
+happy path, injection capping, unreadable evidence, quantization, validator agreement
+and disagreement, appeals, defaults, expiry and payouts. The integration suite repeats
+the money flows through real consensus on a Studio network.
+
+## Security notes
+
+* Evidence is untrusted data. It is fenced in the prompt and scanned deterministically
+  for hostile phrases; the scan can only reduce an award, never increase it.
+* The model can never invent an item, mint an award above the claim, or pay itself.
+* The contract holds no approval-based allowance, so a hostile address cannot drain it.
+* There is no admin override of a ruling. The deployer sets only the appeal fee.
+* A failed payout cannot stall the case because transfers happen on explicit withdraw.
+
+More detail, including the threat model table, is in [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
+
+## License
+
+MIT.
