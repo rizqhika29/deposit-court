@@ -26,7 +26,37 @@ MAX_ATTEMPTS = 3
 # Methods that emit an external transfer need a message-fee budget during
 # estimation, otherwise the child message is quoted below the network minimum.
 MESSAGE_METHODS = ("withdraw", "appeal")
+# External messages need an explicit allocation: GenVM rejects a quote whose
+# allocation has no fee params and enforces a minimum gas limit for the child.
+MESSAGE_GAS_LIMIT = 10 ** 6
+MESSAGE_MAX_GAS_PRICE = 10 ** 9
 MESSAGE_FEE_BUDGET = str(10 ** 16)
+
+
+def _message_allocations(recipients):
+    from genlayer_py.transactions.fees import (
+        CALL_KEY_UNNAMED,
+        MESSAGE_ALLOCATION_ROOT_PARENT_INDEX,
+        encode_external_message_fee_params,
+    )
+
+    return [
+        {
+            "messageType": 0,
+            "onAcceptance": False,
+            "parentIndex": MESSAGE_ALLOCATION_ROOT_PARENT_INDEX,
+            "recipient": recipient,
+            "callKey": CALL_KEY_UNNAMED,
+            "budget": MESSAGE_FEE_BUDGET,
+            "feeParams": encode_external_message_fee_params(
+                {
+                    "gasLimit": MESSAGE_GAS_LIMIT,
+                    "maxGasPrice": MESSAGE_MAX_GAS_PRICE,
+                }
+            ),
+        }
+        for recipient in recipients
+    ]
 
 STANDARD = (
     "Tenant returns the property clean and undamaged, normal wear and tear excepted. "
@@ -87,7 +117,18 @@ def _transact(
 ):
     fee_options = None
     if method in MESSAGE_METHODS:
-        fee_options = {"totalMessageFees": MESSAGE_FEE_BUDGET}
+        recipients = [account.address]
+        if method == "appeal":
+            lease = contract.get_lease(args=[args[0]]).call()
+            known = {str(party).lower() for party in recipients}
+            for party in (str(lease["landlord"]), str(lease["tenant"])):
+                if party.lower() not in known:
+                    known.add(party.lower())
+                    recipients.append(party)
+        fee_options = {
+            "totalMessageFees": str(len(recipients) * int(MESSAGE_FEE_BUDGET)),
+            "messageAllocations": _message_allocations(recipients),
+        }
     try:
         estimate = gl_client.estimate_transaction_fees_for_write(
             address=contract.address,

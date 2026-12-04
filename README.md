@@ -105,9 +105,11 @@ genlayer up --headless --numValidators 5     # localnet needs Docker Desktop + W
 
 On Studio networks use `--network studionet`. Each write quotes fees through
 `estimate_transaction_fees_for_write`, because Studio charges for execution. Methods
-that emit a GEN transfer (`withdraw` and `appeal`) need a message-fee budget in the
-quote — the tests pass `totalMessageFees` for those calls, otherwise the child message
-is quoted below the network minimum.
+that emit a GEN transfer (`withdraw` and `appeal`) also need `messageAllocations`:
+one entry per possible recipient with a `budget` and `feeParams` encoding a child gas
+limit of at least 1,000,000 and a max gas price. A quote with only `totalMessageFees`
+is rejected by GenVM (`fee below_minimum`) and a gas limit that is too low returns
+`ExternalAllocationInvalid`. The tests and the frontend build these allocations.
 
 ### Frontend
 

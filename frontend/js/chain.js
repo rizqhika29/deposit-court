@@ -177,8 +177,32 @@ function receiptOutcome(receipt) {
 
 export const MESSAGE_METHODS = ['withdraw', 'appeal'];
 export const MESSAGE_FEE_BUDGET = 10000000000000000n;
+const MESSAGE_GAS_LIMIT = 1000000n;
+const MESSAGE_MAX_GAS_PRICE = 1000000000n;
+const ROOT_PARENT_INDEX = (1n << 256n) - 1n;
+const CALL_KEY_UNNAMED = '0x' + '0'.repeat(64);
 
-export async function writeContract(functionName, args, value) {
+// GenVM requires one explicit allocation per external transfer: a fee-params
+// blob with a child gas limit at or above the network minimum, and a budget.
+function externalFeeParams() {
+  return '0x' + MESSAGE_GAS_LIMIT.toString(16).padStart(64, '0') + MESSAGE_MAX_GAS_PRICE.toString(16).padStart(64, '0');
+}
+
+function messageAllocations(recipients) {
+  return recipients.map(function (recipient) {
+    return {
+      messageType: 0,
+      onAcceptance: false,
+      parentIndex: ROOT_PARENT_INDEX.toString(),
+      recipient: recipient,
+      callKey: CALL_KEY_UNNAMED,
+      budget: MESSAGE_FEE_BUDGET.toString(),
+      feeParams: externalFeeParams()
+    };
+  });
+}
+
+export async function writeContract(functionName, args, value, options) {
   if (!hasContract()) throw new Error('Set the DepositCourt contract address first.');
   if (!isConnected()) throw new Error('Connect a wallet before sending a transaction.');
   const client = getWriteClient();
@@ -194,9 +218,20 @@ export async function writeContract(functionName, args, value) {
     // `withdraw` emits an external GEN transfer to the claim winner. The fee
     // estimator needs a positive message-fee budget or the child message is
     // quoted below the network minimum and the write is rejected.
-    const estimateOptions = MESSAGE_METHODS.includes(functionName)
-      ? { totalMessageFees: MESSAGE_FEE_BUDGET }
-      : {};
+    let estimateOptions = {};
+    if (MESSAGE_METHODS.includes(functionName)) {
+      const recipients = [];
+      const extra = (options && options.recipients) || [];
+      [getAccount()].concat(extra).forEach(function (address) {
+        if (!address) return;
+        const text = String(address);
+        if (!recipients.some(function (seen) { return seen.toLowerCase() === text.toLowerCase(); })) recipients.push(text);
+      });
+      estimateOptions = {
+        totalMessageFees: (MESSAGE_FEE_BUDGET * BigInt(recipients.length)).toString(),
+        messageAllocations: messageAllocations(recipients)
+      };
+    }
     const estimate = await client.estimateTransactionFeesForWrite(Object.assign({}, write, estimateOptions));
     fees = { distribution: estimate.distribution, feeValue: estimate.feeValue };
     if (estimate.messageAllocations) fees.messageAllocations = estimate.messageAllocations;

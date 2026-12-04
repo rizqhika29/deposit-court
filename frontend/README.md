@@ -78,9 +78,11 @@ frontend/
 
 - Reads are cached briefly and pass through a small rate-limit gate; a write clears the cache.
 - `withdraw` (payout) and `appeal` (bond) emit an external GEN transfer, so their fee quote
-  asks for a positive `totalMessageFees` budget (0.01 GEN); ordinary writes skip that field.
-  Without it the child message is quoted below the network minimum and the transaction is
-  rejected.
+  carries `totalMessageFees` plus one `messageAllocations` entry per possible recipient
+  (0.01 GEN budget, 1,000,000 child gas limit, 1 gwei max price). GenVM rejects a quote with
+  no allocation (`fee below_minimum`) or with a child gas limit that is too low
+  (`ExternalAllocationInvalid`); ordinary writes skip both fields. The appeal action adds the
+  counterparty as a second possible recipient because the bond can go either way.
 - The UI never derives an award locally. Percentages shown are the values returned by the contract.
 - Evidence links open in a new tab with `rel="noopener noreferrer"`; the app never renders
   evidence HTML, only text.

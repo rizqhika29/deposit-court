@@ -487,7 +487,9 @@ function rulingCard(lease, rulings, flags, ops) {
       const appealBy = Number((lease.deadlines && lease.deadlines.appeal_by) || 0);
       if (role && !lease.appealed && (appealBy === 0 || now <= appealBy)) {
         children.push(smallButton('Appeal (' + formatGen(lease.appeal_fee_atto, { places: 3 }) + ')', function (event) {
-          confirmRun(event.currentTarget, 'Appeal the ruling', 'Appealing costs ' + formatGen(lease.appeal_fee_atto, { places: 3 }) + ' and the bond is refunded only if the award moves materially. One appeal per case.', function () { return writeContract('appeal', [lease.id], lease.appeal_fee_atto); });
+          const me = String(getAccount() || '').toLowerCase();
+      const other = String(lease.landlord || '').toLowerCase() === me ? lease.tenant : lease.landlord;
+      confirmRun(event.currentTarget, 'Appeal the ruling', 'Appealing costs ' + formatGen(lease.appeal_fee_atto, { places: 3 }) + ' and the bond is refunded only if the award moves materially. One appeal per case.', function () { return writeContract('appeal', [lease.id], lease.appeal_fee_atto, { recipients: [other] }); });
         }, true));
       }
       if (appealBy > 0 && now > appealBy) {
