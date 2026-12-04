@@ -12,7 +12,7 @@ const CHAINS = {
 };
 
 const STORAGE_KEY = 'depositcourt.config.v1';
-const DEFAULT_CONFIG = { network: 'studionet', contract: '' };
+const DEFAULT_CONFIG = { network: 'studionet', contract: '0x248408ea876Ceecac5AD428332022b5993C89E6D' };
 
 function loadConfig() {
   try {

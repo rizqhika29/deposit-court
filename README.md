@@ -10,8 +10,8 @@ the standard and the evidence, and the contract settles a bounded, itemized awar
 
 No landlord can unilaterally keep a deposit, and no tenant can stonewall a justified
 claim: the ruling is produced by independent validators, capped by deterministic rules
-that the model cannot override, and paid out through a pull model that cannot strand
-funds.
+that the model cannot override, paid out through a pull model, and a bounded stall
+fallback stops a permanently undecidable dispute from locking the deposit.
 
 ## Why GenLayer
 
@@ -30,6 +30,7 @@ accepted. Deterministic code then converts the ruling into money with hard caps.
 open -> active -> checkout -> claimed -> disputed -> resolved -> final
           |          |          |                     |
           |          |          |                     +-- appeal (once, bonded)
+          |          |          |                     +-- settle_stalled (after stall window) --> final
           |          |          +-- accept_claim / default_claim --> final
           |          +-- refund_expired (no claim filed) --> final
           +-- cancel_lease --> cancelled
@@ -39,12 +40,16 @@ open -> active -> checkout -> claimed -> disputed -> resolved -> final
 * **active**: tenant funded the exact deposit.
 * **checkout**: tenant recorded move-out evidence; the landlord has 30 days to claim.
 * **claimed**: landlord filed itemized items and evidence; the tenant has 14 days to respond.
-* **disputed**: tenant contested; anyone may now trigger `adjudicate`.
+* **disputed**: tenant contested; anyone may trigger `adjudicate` as often as needed.
+  If no stable ruling exists 60 days after the contest, anyone may settle deterministically
+  with `settle_stalled`: every claimed item is split 50/50.
 * **resolved**: the ruling is stored; a party may appeal once within 7 days with a bond.
 * **final**: no further appeals; each party withdraws its payout.
 
 Missing the claim window lets the tenant take the full deposit (`refund_expired`).
 Missing the response window lets the landlord take the filed claim (`default_claim`).
+A disputed case that never receives a stable ruling is not locked forever: after the
+60-day stall window, `settle_stalled` splits the claimed amount evenly and finalizes.
 
 ## Project layout
 
@@ -91,10 +96,11 @@ The script quotes the current Studio fees, deploys with `args=[appeal_fee_atto]`
 for finalization and prints the contract address.
 
 A live instance is deployed on **studionet** at
-`0x07d98db275c908C03780fc894E8c4A72fDCa5Ba9` with an appeal fee of
-`1000000000000000` atto (0.001 GEN). Paste that address into the frontend's Court
-settings to try the app; each deployment gets a fresh address, so re-run the command
-whenever the contract changes.
+`0x248408ea876Ceecac5AD428332022b5993C89E6D` (deploy tx
+`0xa88ecaec7c8306fe0ad6d60515d7398d44b40c515de9bb7521bd2def1d6aa222`) with an appeal
+fee of `1000000000000000` atto (0.001 GEN). The frontend defaults to that address, so
+the deployed app works without pasting anything; each deployment gets a fresh address, so
+re-run the command whenever the contract changes and update the default.
 
 ### Integration tests (consensus)
 
@@ -143,6 +149,7 @@ JSON arguments are strings containing JSON arrays.
 | `adjudicate(lease_id)` | anyone | Runs the nondeterministic adjudication and records the ruling. |
 | `appeal(lease_id)` **payable** | landlord or tenant | Re-adjudicates once inside the 7-day window; requires exactly the appeal fee. |
 | `finalize(lease_id)` | anyone | Closes a `resolved` lease after its appeal window. |
+| `settle_stalled(lease_id)` | anyone | After the 60-day stall window, splits every claimed item 50/50 and finalizes a `disputed` case whose adjudication never stabilized. |
 | `refund_expired(lease_id)` | tenant | Takes the full deposit when no claim was filed within 30 days. |
 | `default_claim(lease_id)` | landlord | Takes the filed claim when the tenant did not respond within 14 days. |
 | `withdraw(lease_id)` | both parties | Transfers the caller party payout, once. |
@@ -156,7 +163,7 @@ JSON arguments are strings containing JSON arrays.
 | `get_leases(offset, limit)` | A page of lease summaries. |
 | `get_court_stats()` | Lease counts by status, closed count, total withdrawn, policy constants. |
 | `get_party_record(role, address)` | Cases, filed value and payout for a landlord or tenant. |
-| `get_policy()` | The immutable rules: categories, limits, windows, percent step, tolerance. |
+| `get_policy()` | The immutable rules: categories, limits, windows (including `stall_window_seconds`), percent step and tolerance, fallback percent. |
 
 ### JSON shapes
 
@@ -186,10 +193,18 @@ The leader proposes a ruling; validators re-run the same review and must agree o
 * how many claim-evidence pages were reachable;
 * the exact list and order of item ids;
 * every verdict (`NONE`, `PARTIAL`, `FULL`);
-* every percentage within ±20 points.
+* every percentage within ±10 points.
 
-Prose and money are never compared. Money is computed from the agreed percentages by
-integer arithmetic, so `award_total + refund == deposit` holds by construction.
+Prose and money are never compared, and validators never compare the model's reasoning
+text: only the stable fields above are consensus-bound. Money is computed from the agreed
+percentages by integer arithmetic, so `award_total + refund == deposit` holds by
+construction.
+
+Evidence is added in stages — move-in at lease creation, move-out at checkout, claim
+evidence with the claim, and contest evidence with the rebuttal. Every stage is included
+in the digest and in the prompt, so a party may introduce new URLs after funding; the
+validator pass fetches all of them contract-side. An appeal re-runs the same review from
+those stored sources and never reads the earlier ruling's prose.
 
 ## Deterministic guarantees
 
@@ -197,6 +212,8 @@ integer arithmetic, so `award_total + refund == deposit` holds by construction.
 * An unknown or duplicated id is 0%; a missing id is 0%.
 * A prompt-injection signal caps every item at 50%.
 * If no claim-evidence page can be read, physical items are forced to 0%.
+* If adjudication never stabilizes, `settle_stalled` finalizes 60 days after the contest
+  with a deterministic 50/50 split of every claimed item, so funds cannot be locked forever.
 * The total award can never exceed the filed claim or the deposit.
 * Only the recorded landlord or tenant can act on their side of a case.
 * Windows are enforced from the transaction timestamp, so every validator agrees.
@@ -216,13 +233,13 @@ The frontend strips the prefix and shows the rest verbatim.
 ## Testing
 
 ```powershell
-.\.venv\Scripts\python.exe -m pytest tests/direct -q            # 44 deterministic tests
+.\.venv\Scripts\python.exe -m pytest tests/direct -q            # 47 deterministic tests
 .\.venv\Scripts\python.exe -m pytest tests/integration -v -s --network localnet
 ```
 
 The direct suite covers the full lifecycle, every rejection path, the adjudication
 happy path, injection capping, unreadable evidence, quantization, validator agreement
-and disagreement, appeals, defaults, expiry and payouts. The integration suite repeats
+(including a ±10-point boundary), appeals, defaults, expiry, stall fallback and payouts. The integration suite repeats
 the money flows through real consensus on a Studio network.
 
 ## Security notes
@@ -232,7 +249,12 @@ the money flows through real consensus on a Studio network.
 * The model can never invent an item, mint an award above the claim, or pay itself.
 * The contract holds no approval-based allowance, so a hostile address cannot drain it.
 * There is no admin override of a ruling. The deployer sets only the appeal fee.
-* A failed payout cannot stall the case because transfers happen on explicit withdraw.
+* Payouts are pull-based and quoted with explicit `messageAllocations`, so a withdraw
+  cannot be rejected for a missing child fee. GenVM has no delivery acknowledgement:
+  if a child transfer were to bounce, the value returns to the contract but the paid flag
+  is already set. The contract deliberately offers no blind retry, because a retry after a
+  successful transfer would double-pay from the pooled balance. This is the residual
+  limitation documented in [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
 
 More detail, including the threat model table, is in [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
 

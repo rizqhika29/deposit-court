@@ -60,6 +60,8 @@ auditable on-chain.
                       |     final
                       v
                    finalize (anyone, after appeal window)
+
+  disputed -- 60d stall window, anyone --> final (settle_stalled, 50/50 split)
 ```
 
 Money only leaves the contract at `withdraw`. Every settlement writes balances;
@@ -74,6 +76,12 @@ identically:
 | `CLAIM_WINDOW` | 30 days | landlord must file the itemized claim after checkout |
 | `RESPONSE_WINDOW` | 14 days | tenant may accept or contest the claim |
 | `APPEAL_WINDOW` | 7 days | a party may appeal a resolved ruling (once) |
+| `STALL_WINDOW` | 60 days | if no stable ruling exists, anyone can settle a disputed case at the 50/50 fallback |
+
+`settle_stalled` is the bounded recovery path for a dispute whose adjudication
+never stabilizes (persistent model or source failure). It splits every claimed item
+evenly, credits both sides and finalizes the case, so no deposit can stay locked
+forever. It cannot run before the window and cannot run twice.
 
 If the landlord misses the claim window the tenant can take the full deposit with
 `refund_expired`. If the tenant misses the response window the landlord can take the
@@ -138,11 +146,13 @@ compare only stable fields through `_decisions_agree`:
 * the count of reachable claim-evidence pages must match;
 * the item id list and the order must match exactly;
 * every verdict (`NONE`, `PARTIAL`, `FULL`) must match exactly;
-* every percent may differ by at most 20 points (four 5% steps).
+* every percent may differ by at most 10 points (two 5% steps).
 
-Prose (`summary`, `basis`) is never compared, because two honest models will
-phrase the same finding differently. Amounts are never compared either: they are
-a pure function of the agreed percentages and the claim.
+Prose (`summary`, `basis`) and the exact stored evidence quote are never compared,
+because two honest models will phrase the same finding differently and a quote is not
+a decision-critical field. Amounts are never compared either: they are a pure function
+of the agreed percentages and the claim. An appeal re-runs the review from the stored
+evidence URLs; it never feeds the earlier ruling or its reasoning back into the model.
 
 ## 7. Threat model
 
@@ -154,9 +164,10 @@ a pure function of the agreed percentages and the claim.
 | Model invents items or ids | Only ids that exist in the claim survive; unknown, duplicate and missing ids are 0% |
 | Validators follow the leader | Validators re-fetch and re-ask independently; only stable fields are compared |
 | A party stalls the case | Claim, response and appeal windows with `refund_expired`, `default_claim` and `finalize` escape hatches |
+| Adjudication never stabilizes | `settle_stalled` after `STALL_WINDOW` finalizes a deterministic 50/50 split |
 | Appeal spam | Positive bond; immaterial appeals pay the counterparty; one appeal per case |
 | Re-entrancy / double spending | No external calls before state is written; withdrawals use per-party flags and exact balances |
-| A bounced transfer strands funds | Pull model: settlement only credits, `withdraw` transfers |
+| A bounced transfer strands funds | Pull model and explicit `messageAllocations` when quoting fees; residual risk: GenVM has no delivery acknowledgement, so a bounced child transfer cannot be retried safely without risking a double payout from pooled balances |
 | Third parties touch a case | Every write checks `gl.message.sender_address` against the recorded party |
 
 ## 8. Storage

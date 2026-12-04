@@ -476,10 +476,19 @@ function rulingCard(lease, rulings, flags, ops) {
 
     if (status === 'disputed') {
       children.push(el('p', { class: 'muted small' }, 'Both dossiers are on-chain. Any wallet can ask GenLayer validators for the itemized ruling; the model only advises, the contract moves the money.'));
+      const stallBy = Number((lease.deadlines && lease.deadlines.stall_by) || 0);
       if (isConnected()) {
         children.push(smallButton('Request the ruling', function (event) {
           confirmRun(event.currentTarget, 'Request ruling', 'Validators will fetch the evidence, apply the written standard and return a bounded percentage per item.', function () { return writeContract('adjudicate', [lease.id]); });
         }, true));
+      }
+      if (isConnected() && stallBy > 0 && now > stallBy) {
+        children.push(smallButton('Settle the stalled dispute', function (event) {
+          confirmRun(event.currentTarget, 'Settle stalled dispute', 'Validators never produced a stable ruling inside the stall window. The claimed amount is split evenly so the deposit is not locked forever.', function () { return writeContract('settle_stalled', [lease.id]); });
+        }, true));
+      }
+      if (stallBy > 0) {
+        children.push(el('p', { class: 'muted small' }, now > stallBy ? 'The stall window has closed; anyone may settle the case at the deterministic fallback.' : 'If no stable ruling is reached by ' + formatTs(stallBy) + ', anyone may settle at the deterministic fallback.'));
       }
     }
 

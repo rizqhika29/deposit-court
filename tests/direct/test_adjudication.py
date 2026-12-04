@@ -181,3 +181,62 @@ def test_validator_rejects_a_wandering_ruling(court, direct_vm, direct_owner, di
         llm_json(ruling({'cabinet': 10, 'walls': 0, 'rent': 100})),
     )
     assert direct_vm.run_validator() is False
+
+def test_validator_needs_a_fairly_close_percent(court, direct_vm, direct_owner, direct_alice):
+    case = contested_case(court, direct_vm, direct_owner, direct_alice)
+    mock_pages(direct_vm)
+    direct_vm.mock_llm(
+        PRIMARY_PROMPT,
+        llm_json(ruling({'cabinet': 50, 'walls': 0, 'rent': 100})),
+    )
+
+    direct_vm.sender = direct_owner
+    court.adjudicate(case)
+
+    # Ten points away is inside the tightened tolerance.
+    direct_vm.clear_mocks()
+    mock_pages(direct_vm)
+    direct_vm.mock_llm(
+        PRIMARY_PROMPT,
+        llm_json(ruling({'cabinet': 60, 'walls': 0, 'rent': 100})),
+    )
+    assert direct_vm.run_validator() is True
+
+    # Fifteen points away can change a financially material split, so the
+    # validator must reject it.
+    direct_vm.clear_mocks()
+    mock_pages(direct_vm)
+    direct_vm.mock_llm(
+        PRIMARY_PROMPT,
+        llm_json(ruling({'cabinet': 65, 'walls': 0, 'rent': 100})),
+    )
+    assert direct_vm.run_validator() is False
+
+
+def test_stalled_dispute_cannot_settle_before_the_window(court, direct_vm, direct_owner, direct_alice):
+    case = contested_case(court, direct_vm, direct_owner, direct_alice)
+
+    direct_vm.sender = direct_owner
+    with direct_vm.expect_revert('the stall window is still open'):
+        court.settle_stalled(case)
+
+
+def test_stalled_dispute_settles_evenly_after_the_window(court, direct_vm, direct_owner, direct_alice):
+    case = contested_case(court, direct_vm, direct_owner, direct_alice)
+    window = int(court.get_policy()['stall_window_seconds'])
+    advance(direct_vm, window + 10)
+
+    direct_vm.sender = direct_owner
+    court.settle_stalled(case)
+
+    lease = court.get_lease(case)
+    assert lease['status'] == 'final'
+    assert lease['ruling_flags'] == ['STALLED_FALLBACK']
+    assert [item['id'] for item in lease['ruling_items']] == ['cabinet', 'walls', 'rent']
+    expected = sum(int(item['amount_atto']) // 2 for item in lease['claim_items'])
+    assert int(lease['award_total_atto']) == expected
+    assert int(lease['refund_atto']) == DEPOSIT - expected
+    assert all(item['percent'] == 50 for item in lease['ruling_items'])
+
+    with direct_vm.expect_revert('which does not allow this action'):
+        court.settle_stalled(case)

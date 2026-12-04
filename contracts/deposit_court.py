@@ -90,7 +90,7 @@ MAX_DEPOSIT_ATTO = 10 ** 27
 # Adjudication parameters.
 BPS = 10000
 PERCENT_STEP = 5
-PERCENT_TOLERANCE = 20
+PERCENT_TOLERANCE = 10
 INJECTION_CAP_BPS = 5000
 MATERIAL_BPS = 100
 MAX_SUMMARY_CHARS = 700
@@ -101,6 +101,13 @@ MAX_BASIS_CHARS = 240
 CLAIM_WINDOW = 30 * 24 * 3600
 RESPONSE_WINDOW = 14 * 24 * 3600
 APPEAL_WINDOW = 7 * 24 * 3600
+
+# If adjudication never returns a stable ruling (persistent model or source
+# failure), a deterministic fallback settles the case after this window instead
+# of leaving the deposit locked forever. The fallback splits the claimed amount
+# evenly between the parties.
+STALL_WINDOW = 60 * 24 * 3600
+STALL_FALLBACK_PERCENT = 50
 
 DEFAULT_APPEAL_FEE_ATTO = 10 ** 15
 
@@ -809,6 +816,23 @@ class DepositCourt(gl.contract.Contract):
             })
         return json.dumps(rulings, sort_keys=True)
 
+    def _stalled_ruling(self, items_json: str, basis: str) -> str:
+        rulings = []
+        for item in _json_list(items_json):
+            amount_atto = int(item['amount_atto'])
+            awarded_atto = amount_atto * STALL_FALLBACK_PERCENT // 100
+            rulings.append({
+                'id': str(item['id']),
+                'category': str(item['category']),
+                'label': str(item['label']),
+                'amount_atto': str(amount_atto),
+                'percent': STALL_FALLBACK_PERCENT,
+                'verdict': _verdict_for(STALL_FALLBACK_PERCENT),
+                'award_atto': str(awarded_atto),
+                'basis': str(basis),
+            })
+        return json.dumps(rulings, sort_keys=True)
+
     def _zero_ruling(self, items_json: str, basis: str) -> str:
         rulings = []
         for item in _json_list(items_json):
@@ -1100,6 +1124,32 @@ class DepositCourt(gl.contract.Contract):
         self._credit_records(lease)
 
     @gl.public.write
+    def settle_stalled(self, lease_id: str) -> None:
+        lease = self._require_lease(lease_id)
+        self._require_status(lease, (STATUS_DISPUTED,))
+        now = _now_ts()
+        if now <= int(lease.rebuttal_ts) + STALL_WINDOW:
+            raise gl.vm.UserError(ERROR_EXPECTED + 'the stall window is still open; adjudication may still be retried')
+        basis = 'The dispute could not be adjudicated stably inside the stall window, so the claimed amount is split evenly.'
+        rulings_json = self._stalled_ruling(lease.claim_items, basis)
+        awarded_total = 0
+        for ruling in _json_list(rulings_json):
+            awarded_total = awarded_total + int(ruling['award_atto'])
+        deposit = int(lease.deposit_atto)
+        if awarded_total > deposit:
+            awarded_total = deposit
+        refund = deposit - awarded_total
+        lease.ruling_items = rulings_json
+        lease.ruling_summary = 'Validators never returned a stable ruling inside the stall window; the itemized claim is split evenly so the deposit is not locked forever.'
+        lease.ruling_flags = json.dumps(['STALLED_FALLBACK'], sort_keys=True)
+        lease.award_total_atto = u256(awarded_total)
+        lease.refund_atto = u256(refund)
+        lease.resolved_ts = u256(now)
+        lease.final_ts = u256(now)
+        lease.status = STATUS_FINAL
+        self._credit_records(lease)
+
+    @gl.public.write
     def finalize(self, lease_id: str) -> None:
         lease = self._require_lease(lease_id)
         self._require_status(lease, (STATUS_RESOLVED,))
@@ -1180,6 +1230,8 @@ class DepositCourt(gl.contract.Contract):
             deadlines['respond_by'] = int(lease.claim_ts) + RESPONSE_WINDOW
         if int(lease.appeal_deadline) > 0:
             deadlines['appeal_by'] = int(lease.appeal_deadline)
+        if lease.status == STATUS_DISPUTED:
+            deadlines['stall_by'] = int(lease.rebuttal_ts) + STALL_WINDOW
         return {
             'id': lease.id,
             'landlord': lease.landlord.as_hex,
@@ -1228,6 +1280,8 @@ class DepositCourt(gl.contract.Contract):
             deadline = int(lease.claim_ts) + RESPONSE_WINDOW
         if lease.status == STATUS_RESOLVED:
             deadline = int(lease.appeal_deadline)
+        if lease.status == STATUS_DISPUTED:
+            deadline = int(lease.rebuttal_ts) + STALL_WINDOW
         return {
             'id': lease.id,
             'landlord': lease.landlord.as_hex,
@@ -1343,6 +1397,8 @@ class DepositCourt(gl.contract.Contract):
             'claim_window_seconds': CLAIM_WINDOW,
             'response_window_seconds': RESPONSE_WINDOW,
             'appeal_window_seconds': APPEAL_WINDOW,
+            'stall_window_seconds': STALL_WINDOW,
+            'stall_fallback_percent': STALL_FALLBACK_PERCENT,
             'min_standards_chars': MIN_STANDARDS_CHARS,
             'max_standards_chars': MAX_STANDARDS_CHARS,
             'min_rebuttal_chars': MIN_REBUTTAL_CHARS,

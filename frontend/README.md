@@ -20,7 +20,8 @@ access behave normally.
 1. Connect an EIP-1193 wallet (MetaMask, Rabby, ...).
 2. Open **Court settings** and pick the network the contract lives on: `Studio testnet` (studionet)
    or `Localnet`.
-3. Paste the deployed DepositCourt address (`0x` + 40 hex characters) and save.
+3. The canonical studionet instance is prefilled (`0x248408ea876Ceecac5AD428332022b5993C89E6D`);
+   replace it with any other deployed DepositCourt address (`0x` + 40 hex characters) and save.
 
 Both values are stored in `localStorage` under `depositcourt.config.v1`; nothing is sent to a
 backend. Without an address the app runs in a read-only demo mode that explains how to connect a
@@ -47,7 +48,7 @@ comes from `estimateTransactionFeesForWrite`.
 | `active` | - | record move-out evidence | - |
 | `checkout` | file itemized claim (inside window) | take the refund after the window | - |
 | `claimed` | - | accept or contest the claim | enforce by default after the window |
-| `disputed` | - | - | request the ruling |
+| `disputed` | - | - | request the ruling; settle at the 50/50 fallback after the stall window |
 | `resolved` | appeal (bond), finalize after window | appeal (bond), finalize after window | finalize after window |
 | `final` | withdraw award | withdraw refund | - |
 
@@ -83,7 +84,11 @@ frontend/
   no allocation (`fee below_minimum`) or with a child gas limit that is too low
   (`ExternalAllocationInvalid`); ordinary writes skip both fields. The appeal action adds the
   counterparty as a second possible recipient because the bond can go either way.
-- The UI never derives an award locally. Percentages shown are the values returned by the contract.
+- The UI never derives an award locally. Percentages shown are the values returned by the contract;
+  validator agreement allows at most a 10-point spread per item.
+- A `disputed` case shows the stall deadline. `settle_stalled` becomes available to anyone once
+  that deadline passes and splits every claimed item 50/50, so a case that never stabilizes cannot
+  lock the deposit forever.
 - Evidence links open in a new tab with `rel="noopener noreferrer"`; the app never renders
   evidence HTML, only text.
 - Error text is unwrapped from the contract's `[EXPECTED]` and `[LLM_ERROR]` prefixes so the UI
