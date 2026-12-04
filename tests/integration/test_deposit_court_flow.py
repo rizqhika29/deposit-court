@@ -251,7 +251,7 @@ def test_full_dispute_reaches_a_ruling(gl_client, default_account, accounts):
         receipt = _transact(
             gl_client, court, "adjudicate", [lease_id], default_account, assert_ok=False
         )
-        if tx_execution_succeeded(receipt):
+        if receipt is not None and tx_execution_succeeded(receipt):
             break
         if attempt == MAX_ATTEMPTS - 1:
             raise AssertionError(f"adjudicate failed after {MAX_ATTEMPTS} attempts: {receipt}")
