@@ -20,11 +20,22 @@ access behave normally.
 1. Connect an EIP-1193 wallet (MetaMask, Rabby, ...).
 2. Open **Court settings** and pick the network the contract lives on: `Studio testnet` (studionet)
    or `Localnet`.
-3. The canonical studionet instance is prefilled (`0x248408ea876Ceecac5AD428332022b5993C89E6D`);
+3. The canonical studionet instance is prefilled (`0x56a95BE5983dc099aACBD3AB06adDF71D7DbeAd6`);
    replace it with any other deployed DepositCourt address (`0x` + 40 hex characters) and save.
 
 Both values are stored in `localStorage` under `depositcourt.config.v1`; nothing is sent to a
-backend. Without an address the app runs in a read-only demo mode that explains how to connect a
+backend.
+
+### Wallets
+
+The app discovers browser wallets through **EIP-6963**: each installed wallet announces its own
+provider, and the connection dialog lists them so you choose which one signs. It never silently
+picks one wallet over another when more than one is installed. A remembered wallet reconnects
+silently with `eth_accounts` (no prompt); a fresh connection always calls
+`eth_requestAccounts`. Connect clicks share one in-flight promise and the provider listener is
+attached once, so two wallets cannot race for the same session. Writes switch the wallet to the
+selected GenLayer network (adding studionet 61999 through `wallet_addEthereumChain` when the
+wallet does not know it) before quoting fees. Without an address the app runs in a read-only demo mode that explains how to connect a
 court. Sending a transaction always uses the connected wallet on the selected chain; the fee quote
 comes from `estimateTransactionFeesForWrite`.
 
@@ -45,12 +56,16 @@ comes from `estimateTransactionFeesForWrite`.
 | Status | Landlord | Tenant | Anyone |
 | --- | --- | --- | --- |
 | `open` | cancel | fund the exact deposit | - |
-| `active` | - | record move-out evidence | - |
+| `active` | close an idle lease after the idle window | record move-out evidence; close an idle lease after the idle window | - |
 | `checkout` | file itemized claim (inside window) | take the refund after the window | - |
 | `claimed` | - | accept or contest the claim | enforce by default after the window |
 | `disputed` | - | - | request the ruling; settle at the 50/50 fallback after the stall window |
 | `resolved` | appeal (bond), finalize after window | appeal (bond), finalize after window | finalize after window |
 | `final` | withdraw award | withdraw refund | - |
+
+A funded lease where no checkout is ever recorded can be closed after the 365-day idle window
+with `refund_idle`; the full deposit returns to the tenant. It is a safety valve for an
+abandoned case, not a way to end a tenancy early, and it needs no model call.
 
 Amounts are displayed from on-chain `atto` strings with integer math; input amounts are converted
 with the same 18-decimal rule the contract enforces. Every form validates locally for a readable
@@ -86,6 +101,11 @@ frontend/
   counterparty as a second possible recipient because the bond can go either way.
 - The UI never derives an award locally. Percentages shown are the values returned by the contract;
   validator agreement allows at most a 10-point spread per item.
+- An `active` case shows its idle deadline. After it closes, either party may call `refund_idle`;
+  the full deposit is credited to the tenant and the case goes to `final`.
+- The palette, type and surfaces are deliberately a paper court record: parchment, pine, oxblood,
+  antique brass, Fraunces display, Inter body and IBM Plex Mono for on-chain data. States are
+  stamp-like badges rather than generic neon pills.
 - A `disputed` case shows the stall deadline. `settle_stalled` becomes available to anyone once
   that deadline passes and splits every claimed item 50/50, so a case that never stabilizes cannot
   lock the deposit forever.

@@ -40,6 +40,8 @@ auditable on-chain.
                                    | join_lease (exact deposit, payable)
                                    v
                                  active
+                                   | \ refund_idle (either party, after 365d, no checkout)
+                                   |  \--------------------------------------------> final
                                    | submit_checkout (tenant)
                                    v
                                 checkout
@@ -77,6 +79,14 @@ identically:
 | `RESPONSE_WINDOW` | 14 days | tenant may accept or contest the claim |
 | `APPEAL_WINDOW` | 7 days | a party may appeal a resolved ruling (once) |
 | `STALL_WINDOW` | 60 days | if no stable ruling exists, anyone can settle a disputed case at the 50/50 fallback |
+| `IDLE_WINDOW` | 365 days | a funded lease with no checkout may be closed by either party; the full deposit returns to the tenant |
+
+The idle window is a safety valve, not a tenancy term. DepositCourt has no on-chain
+lease end date, so it cannot know when a tenancy ends; it only knows that a funded lease
+has had no checkout for a year. Because a landlord cannot file a claim without a checkout,
+there is nothing to deduct, and the deterministic outcome is the full deposit back to the
+tenant. Either party may trigger it, which keeps a vanished counterparty from freezing
+the case forever.
 
 `settle_stalled` is the bounded recovery path for a dispute whose adjudication
 never stabilizes (persistent model or source failure). It splits every claimed item

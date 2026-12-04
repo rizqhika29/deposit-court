@@ -1,8 +1,8 @@
-/* DepositCourt SPA: hash router, top bar, wallet and court settings. */
+/* DepositCourt SPA: hash router, top bar, wallet picker and court settings. */
 
-import { CHAINS, connectWallet, getAccount, getConfig, hasContract, isConnected, readContract, setConfig, shortAddress } from './chain.js';
+import { CHAINS, connectWallet, disconnectWallet, ensureWalletChain, getAccount, getChainMeta, getConfig, getNetworkLabel, hasContract, isConnected, listWallets, readContract, restoreWallet, setConfig, shortAddress, walletState } from './chain.js';
 import { formField } from './forms.js';
-import { el, link, toast, toastError } from './ui.js';
+import { copyText, el, link, toast, toastError } from './ui.js';
 import { renderLanding } from './pages/landing.js';
 import { renderCourt } from './pages/dashboard.js';
 import { renderLease } from './pages/lease.js';
@@ -42,17 +42,177 @@ function paintNav() {
   });
 }
 
+function paintNetwork() {
+  const label = document.getElementById('network-label');
+  if (label) {
+    label.textContent = getNetworkLabel();
+    label.title = 'Court network: ' + getNetworkLabel() + '. The wallet must match it to send transactions.';
+  }
+}
+
 function paintWallet() {
   if (!walletButton) return;
-  if (isConnected()) {
-    walletButton.textContent = shortAddress(getAccount());
-    walletButton.title = 'Connected: ' + getAccount();
-    walletButton.classList.add('connected');
-  } else {
+  const state = walletState();
+  walletButton.classList.toggle('connected', state.connected);
+  walletButton.classList.toggle('warn', state.connected && !state.chainOk);
+  if (!state.connected) {
     walletButton.textContent = 'Connect wallet';
-    walletButton.title = 'Connect an EIP-1193 wallet';
-    walletButton.classList.remove('connected');
+    walletButton.title = 'Choose an installed EIP-1193 wallet';
+    return;
   }
+  walletButton.textContent = shortAddress(state.account) + (state.chainOk ? '' : ' \u00b7 wrong network');
+  walletButton.title = (state.walletName || 'Browser wallet') + ' \u00b7 ' + state.account + (state.chainOk ? '' : ' \u00b7 switch to ' + getNetworkLabel());
+}
+
+function makeModal(children) {
+  const host = document.getElementById('modal-root');
+  if (host.querySelector('.modal-backdrop')) return null;
+  const backdrop = el('div', {
+    class: 'modal-backdrop',
+    role: 'dialog',
+    'aria-modal': 'true',
+    onClick: function (event) { if (event.target === backdrop) close(); }
+  });
+  const panel = el('div', { class: 'modal' }, children);
+  backdrop.appendChild(panel);
+  host.appendChild(backdrop);
+  function close() { backdrop.remove(); document.removeEventListener('keydown', onKey); }
+  function onKey(event) { if (event.key === 'Escape') close(); }
+  document.addEventListener('keydown', onKey);
+  return { backdrop: backdrop, panel: panel, close: close };
+}
+
+function walletIcon(wallet, size) {
+  if (wallet.icon && /^data:image\//.test(wallet.icon)) {
+    return el('img', { class: 'wallet-icon', src: wallet.icon, alt: '', width: size || 28, height: size || 28 });
+  }
+  const letter = String(wallet.name || '?').trim().charAt(0).toUpperCase() || '?';
+  return el('span', { class: 'wallet-icon wallet-icon-fallback', 'aria-hidden': 'true' }, letter);
+}
+
+function openNoWallet() {
+  const dialog = makeModal([
+    el('h3', null, 'No wallet installed'),
+    el('p', { class: 'muted' }, 'DepositCourt connects through EIP-1193 browser wallets. Install MetaMask, Rabby, Coinbase Wallet or another wallet that announces itself to the page, then reload.'),
+    el('div', { class: 'notice' }, 'Reading cases needs no wallet. You only need one to fund, claim, contest, adjudicate or withdraw.'),
+    el('div', { class: 'modal-actions' }, [
+      el('button', { class: 'btn btn-ghost', type: 'button', onClick: function () { if (dialog) dialog.close(); } }, 'Close'),
+      el('a', { class: 'btn btn-primary', href: 'https://metamask.io/download/', target: '_blank', rel: 'noopener noreferrer' }, 'Get MetaMask')
+    ])
+  ]);
+}
+
+function openWalletPicker(wallets) {
+  const state = walletState();
+  const rows = wallets.map(function (wallet) {
+    const button = el('button', {
+      class: 'wallet-choice',
+      type: 'button',
+      'aria-label': 'Connect ' + wallet.name
+    }, [
+      walletIcon(wallet, 32),
+      el('span', { class: 'wallet-choice-name' }, wallet.name),
+      state.walletId === wallet.id ? el('span', { class: 'wallet-choice-tag' }, 'last used') : null
+    ]);
+    button.addEventListener('click', function () {
+      const all = rows.map(function (row) { return row.button; });
+      all.forEach(function (node) { node.disabled = true; });
+      button.classList.add('busy');
+      const label = button.querySelector('.wallet-choice-name');
+      if (label) label.textContent = 'Waiting for ' + wallet.name + '\u2026';
+      connectWallet(wallet.id)
+        .then(function () {
+          if (dialog) dialog.close();
+          toast('Connected as ' + shortAddress(getAccount()), 'ok');
+        })
+        .catch(function (err) {
+          all.forEach(function (node) { node.disabled = false; });
+          button.classList.remove('busy');
+          if (label) label.textContent = wallet.name;
+          toastError(err);
+        });
+    });
+    return { button: button, wallet: wallet };
+  });
+
+  const dialog = makeModal([
+    el('h3', null, 'Choose a wallet'),
+    el('p', { class: 'muted' }, 'Each wallet announces itself to the page. You pick the one that signs \u2014 the app never silently jumps between installed wallets.'),
+    el('div', { class: 'wallet-list' }, rows.map(function (row) { return row.button; })),
+    el('p', { class: 'faint small', style: 'margin:16px 0 0' }, 'Wallet connection is handled by EIP-6963 discovery. A previous session reconnects without a prompt; a new connection always asks your wallet.')
+  ]);
+}
+
+function beginConnect() {
+  if (isConnected()) { openWalletMenu(); return; }
+  const wallets = listWallets();
+  if (!wallets.length) { openNoWallet(); return; }
+  if (wallets.length === 1) {
+    connectWallet(wallets[0].id)
+      .then(function () { toast('Connected as ' + shortAddress(getAccount()), 'ok'); })
+      .catch(toastError);
+    return;
+  }
+  openWalletPicker(wallets);
+}
+
+function openWalletMenu() {
+  const state = walletState();
+  if (!state.connected) { beginConnect(); return; }
+  const meta = getChainMeta();
+  const copy = el('button', { class: 'btn btn-ghost btn-sm', type: 'button' }, 'Copy address');
+  const switchButton = el('button', {
+    class: 'btn btn-primary btn-sm',
+    type: 'button'
+  }, state.chainOk ? 'Network is ready' : 'Switch to ' + meta.label);
+  if (state.chainOk) switchButton.disabled = true;
+
+  copy.addEventListener('click', function () {
+    copyText(state.account, 'Address copied.');
+  });
+
+  switchButton.addEventListener('click', function () {
+    switchButton.disabled = true;
+    switchButton.textContent = 'Switching\u2026';
+    ensureWalletChain()
+      .then(function (target) {
+        toast('Wallet is on ' + target.label + '.', 'ok');
+        if (dialog) dialog.close();
+      })
+      .catch(function (err) {
+        switchButton.disabled = false;
+        switchButton.textContent = 'Switch to ' + meta.label;
+        toastError(err);
+      });
+  });
+
+  const disconnect = el('button', { class: 'btn btn-ghost btn-sm', type: 'button' }, 'Disconnect');
+  disconnect.addEventListener('click', function () {
+    disconnectWallet();
+    if (dialog) dialog.close();
+    toast('Wallet disconnected.', 'ok');
+  });
+
+  const dialog = makeModal([
+    el('h3', null, 'Your wallet'),
+    el('div', { class: 'wallet-account' }, [
+      walletIcon({ name: state.walletName, icon: '' }, 36),
+      el('div', null, [
+        el('div', { class: 'wallet-account-name' }, state.walletName || 'Browser wallet'),
+        el('div', { class: 'mono small muted' }, state.account)
+      ])
+    ]),
+    el('dl', { class: 'kv', style: 'margin-top:18px' }, [
+      el('div', { class: 'kv-row' }, [el('dt', null, 'Court network'), el('dd', null, meta.label)]),
+      el('div', { class: 'kv-row' }, [el('dt', null, 'Wallet chain'), el('dd', null, state.chainOk ? 'Matches court network' : 'Different network')])
+    ]),
+    state.chainOk ? null : el('div', { class: 'notice warn' }, 'The court is configured for ' + meta.label + '. Switch networks before sending a transaction; reads still work.'),
+    el('div', { class: 'modal-actions', style: 'justify-content:flex-start;flex-wrap:wrap' }, [
+      copy,
+      switchButton,
+      disconnect
+    ])
+  ]);
 }
 
 function openSettings() {
@@ -111,7 +271,7 @@ function openSettings() {
 const ctx = {
   navigate: navigate,
   openSettings: openSettings,
-  connect: function () { connectWallet().catch(toastError); }
+  connect: beginConnect
 };
 
 async function ensureLandingStats() {
@@ -133,6 +293,7 @@ function render() {
   const previous = route;
   route = parseRoute();
   paintNav();
+  paintNetwork();
   paintWallet();
   appRoot.replaceChildren();
 
@@ -180,17 +341,15 @@ function notFound(message) {
 
 if (walletButton) {
   walletButton.addEventListener('click', function () {
-    if (isConnected()) {
-      toast('Connected as ' + getAccount(), 'ok');
-    } else {
-      connectWallet().catch(toastError);
-    }
+    if (isConnected()) openWalletMenu();
+    else beginConnect();
   });
 }
 if (settingsButton) settingsButton.addEventListener('click', openSettings);
 
 window.addEventListener('court:wallet', function () { paintWallet(); render(); });
-window.addEventListener('court:config', function () { render(); });
+window.addEventListener('court:config', function () { paintNetwork(); paintWallet(); render(); });
+window.addEventListener('court:providers', function () { paintWallet(); });
 window.addEventListener('hashchange', render);
 
 window.addEventListener('error', function (event) {
@@ -200,18 +359,7 @@ window.addEventListener('unhandledrejection', function (event) {
   if (event && event.reason) toastError(event.reason);
 });
 
-async function restoreWallet() {
-  const injected = window.ethereum;
-  if (!injected) return;
-  try {
-    const accounts = await injected.request({ method: 'eth_accounts' });
-    if (Array.isArray(accounts) && accounts.length) await connectWallet(injected);
-  } catch (err) { /* a locked wallet is not an error */ }
-}
-
-const networkLabel = document.getElementById('network-label');
-if (networkLabel) networkLabel.textContent = CHAINS[getConfig().network].label;
-
+paintNetwork();
 paintWallet();
 render();
-restoreWallet();
+restoreWallet().catch(function () { /* a locked or absent wallet is not an error */ });

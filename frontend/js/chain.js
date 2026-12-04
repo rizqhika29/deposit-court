@@ -1,4 +1,4 @@
-/* GenLayer onchain client for DepositCourt: config, wallet, reads, writes. */
+/* GenLayer onchain client for DepositCourt: config, EIP-6963 wallets, reads, writes. */
 
 import { createClient } from 'genlayer-js';
 import { localnet, studionet, testnetBradbury } from 'genlayer-js/chains';
@@ -12,7 +12,8 @@ const CHAINS = {
 };
 
 const STORAGE_KEY = 'depositcourt.config.v1';
-const DEFAULT_CONFIG = { network: 'studionet', contract: '0x248408ea876Ceecac5AD428332022b5993C89E6D' };
+const WALLET_STORAGE_KEY = 'depositcourt.wallet.v1';
+const DEFAULT_CONFIG = { network: 'studionet', contract: '0x56a95BE5983dc099aACBD3AB06adDF71D7DbeAd6' };
 
 function loadConfig() {
   try {
@@ -27,11 +28,25 @@ function loadConfig() {
 }
 
 let config = loadConfig();
-let account = null;
-let provider = null;
+let account = '';
 let readClient = null;
 let writeClient = null;
 let listeners = [];
+
+// -- wallet state ------------------------------------------------------------
+
+// EIP-6963 lets several installed wallets announce themselves instead of all
+// fighting over window.ethereum. We remember every announcement, then let the
+// user pick one. Only one provider is ever attached at a time, so account and
+// chain events cannot race each other.
+const announced = new Map();
+let activeWallet = null;
+let chainId = '';
+let connecting = null;
+let restoring = null;
+let walletEpoch = 0;
+let boundProvider = null;
+let boundHandlers = null;
 
 function emit(event, detail) {
   window.dispatchEvent(new CustomEvent(event, { detail: detail || {} }));
@@ -39,6 +54,298 @@ function emit(event, detail) {
     try { fn(event, detail); } catch (err) { /* one bad listener must not break the app */ }
   });
 }
+
+function announce(event) {
+  const detail = event && event.detail;
+  if (!detail || !detail.info || !detail.provider) return;
+  const info = detail.info;
+  if (!info.rdns || !info.name) return;
+  if (announced.has(info.rdns)) return;
+  announced.set(info.rdns, { id: info.rdns, name: String(info.name), icon: String(info.icon || ''), provider: detail.provider });
+  emit('court:providers', { wallets: listWallets() });
+}
+
+function requestAnnouncements() {
+  try { window.dispatchEvent(new Event('eip6963:requestProvider')); } catch (err) { /* older browsers */ }
+}
+
+if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
+  window.addEventListener('eip6963:announceProvider', announce);
+  requestAnnouncements();
+}
+
+function legacyWallet() {
+  const injected = typeof window !== 'undefined' ? window.ethereum : null;
+  if (!injected) return null;
+  return { id: 'injected', name: 'Browser wallet', icon: '', provider: injected };
+}
+
+export function listWallets() {
+  const wallets = Array.from(announced.values()).sort(function (a, b) { return a.name.localeCompare(b.name); });
+  if (!wallets.length) {
+    const legacy = legacyWallet();
+    if (legacy) wallets.push({ id: legacy.id, name: legacy.name, icon: legacy.icon });
+  }
+  return wallets.map(function (wallet) { return { id: wallet.id, name: wallet.name, icon: wallet.icon }; });
+}
+
+function walletFor(id) {
+  if (id && announced.has(id)) return announced.get(id);
+  if (id === 'injected') return legacyWallet();
+  return null;
+}
+
+function pickWallet(id) {
+  if (id) {
+    const chosen = walletFor(id);
+    if (!chosen) throw new Error('That wallet is no longer available. Pick another one.');
+    return chosen;
+  }
+  if (activeWallet) return activeWallet;
+  const stored = readStoredWalletId();
+  if (stored) {
+    const remembered = walletFor(stored);
+    if (remembered) return remembered;
+  }
+  const wallets = Array.from(announced.values());
+  if (wallets.length === 1) return wallets[0];
+  if (!wallets.length) {
+    const legacy = legacyWallet();
+    if (legacy) return legacy;
+    throw new Error('No EIP-1193 wallet found. Install MetaMask, Rabby, or another browser wallet.');
+  }
+  throw new Error('Several wallets are available. Choose one to connect.');
+}
+
+function readStoredWalletId() {
+  try { return window.localStorage.getItem(WALLET_STORAGE_KEY) || ''; } catch (err) { return ''; }
+}
+
+function storeWalletId(id) {
+  try {
+    if (id) window.localStorage.setItem(WALLET_STORAGE_KEY, id);
+    else window.localStorage.removeItem(WALLET_STORAGE_KEY);
+  } catch (err) { /* storage may be disabled */ }
+}
+
+function unbindProvider() {
+  if (boundProvider && boundHandlers) {
+    if (typeof boundProvider.removeListener === 'function') {
+      try {
+        boundProvider.removeListener('accountsChanged', boundHandlers.onAccounts);
+        boundProvider.removeListener('chainChanged', boundHandlers.onChain);
+      } catch (err) { /* some wallets throw on detach */ }
+    }
+  }
+  boundProvider = null;
+  boundHandlers = null;
+}
+
+function bindProvider(wallet) {
+  if (boundProvider === wallet.provider) return;
+  unbindProvider();
+  const onAccounts = function (next) {
+    const list = Array.isArray(next) ? next : [];
+    account = list.length ? String(list[0]) : '';
+    writeClient = null;
+    emit('court:wallet', walletState());
+  };
+  const onChain = function (next) {
+    chainId = String(next || '').toLowerCase();
+    writeClient = null;
+    emit('court:wallet', walletState());
+  };
+  if (typeof wallet.provider.on === 'function') {
+    wallet.provider.on('accountsChanged', onAccounts);
+    wallet.provider.on('chainChanged', onChain);
+    boundProvider = wallet.provider;
+    boundHandlers = { onAccounts: onAccounts, onChain: onChain };
+  }
+}
+
+async function providerChainId(provider) {
+  try {
+    const value = await provider.request({ method: 'eth_chainId' });
+    return String(value || '').toLowerCase();
+  } catch (err) {
+    return '';
+  }
+}
+
+export function getExpectedChainId() {
+  return chainMeta(config.network).chainIdHex;
+}
+
+export function walletState() {
+  const expected = getExpectedChainId();
+  return {
+    account: account,
+    connected: Boolean(account),
+    walletId: activeWallet ? activeWallet.id : '',
+    walletName: activeWallet ? activeWallet.name : '',
+    chainId: chainId,
+    expectedChainId: expected,
+    chainOk: Boolean(account) && (chainId === expected || chainId === ''),
+    network: config.network,
+    networkLabel: CHAINS[config.network].label
+  };
+}
+
+async function activate(wallet, nextAccount) {
+  activeWallet = wallet;
+  account = String(nextAccount || '');
+  storeWalletId(wallet.id);
+  bindProvider(wallet);
+  chainId = await providerChainId(wallet.provider);
+  writeClient = null;
+  emit('court:wallet', walletState());
+}
+
+export function connectWallet(walletId) {
+  if (connecting) return connecting;
+  walletEpoch = walletEpoch + 1;
+  const epoch = walletEpoch;
+  connecting = Promise.resolve()
+    .then(async function () {
+      const wallet = pickWallet(walletId);
+      const accounts = await wallet.provider.request({ method: 'eth_requestAccounts' });
+      const list = Array.isArray(accounts) ? accounts : [];
+      if (epoch !== walletEpoch) throw new Error('The wallet request was superseded.');
+      if (!list.length) throw new Error('The wallet returned no account.');
+      await activate(wallet, list[0]);
+      try {
+        await ensureWalletChain();
+      } catch (err) {
+        // Staying connected on the wrong chain is fine: the app shows the
+        // mismatch and retries the switch when a transaction is sent.
+      }
+      return account;
+    })
+    .finally(function () { connecting = null; });
+  return connecting;
+}
+
+export function disconnectWallet() {
+  walletEpoch = walletEpoch + 1;
+  unbindProvider();
+  activeWallet = null;
+  account = '';
+  chainId = '';
+  writeClient = null;
+  storeWalletId('');
+  emit('court:wallet', walletState());
+}
+
+export function restoreWallet() {
+  if (restoring) return restoring;
+  restoring = Promise.resolve()
+    .then(async function () {
+      requestAnnouncements();
+      await new Promise(function (resolve) { setTimeout(resolve, 90); });
+      const stored = readStoredWalletId();
+      let wallet = stored ? walletFor(stored) : null;
+      if (!wallet) {
+        const wallets = Array.from(announced.values());
+        if (wallets.length === 1) wallet = wallets[0];
+      }
+      if (!wallet) return null;
+      const epoch = walletEpoch;
+      let accounts;
+      try {
+        // eth_accounts is the silent path: no prompt, no competing request.
+        accounts = await wallet.provider.request({ method: 'eth_accounts' });
+      } catch (err) {
+        return null;
+      }
+      if (epoch !== walletEpoch) return null;
+      const list = Array.isArray(accounts) ? accounts : [];
+      if (!list.length) return null;
+      await activate(wallet, list[0]);
+      return account;
+    })
+    .finally(function () { restoring = null; });
+  return restoring;
+}
+
+export function getChainMeta(name) {
+  const entry = CHAINS[name || config.network] || CHAINS.studionet;
+  const chain = entry.chain;
+  const rpcUrls = chain.rpcUrls && chain.rpcUrls.default && chain.rpcUrls.default.http;
+  const explorer = chain.blockExplorers && chain.blockExplorers.default ? chain.blockExplorers.default.url : '';
+  const native = chain.nativeCurrency || { name: 'GEN', symbol: 'GEN', decimals: 18 };
+  return {
+    key: entry.key,
+    label: entry.label,
+    chainId: Number(chain.id),
+    chainIdHex: '0x' + Number(chain.id).toString(16),
+    name: String(chain.name || entry.label),
+    rpcUrl: rpcUrls && rpcUrls.length ? String(rpcUrls[0]) : '',
+    explorer: explorer ? String(explorer) : '',
+    nativeCurrency: { name: native.name, symbol: native.symbol, decimals: native.decimals }
+  };
+}
+
+function chainMeta(name) {
+  return getChainMeta(name);
+}
+
+function sameChain(a, b) {
+  return String(a || '').toLowerCase() === String(b || '').toLowerCase();
+}
+
+function chainSwitchError(meta, err) {
+  const code = err && err.code;
+  if (code === 4001 || code === '4001') {
+    return new Error('You rejected the network switch. Switch your wallet to ' + meta.name + ' to send this transaction.');
+  }
+  return new Error('Could not switch the wallet to ' + meta.name + '. Add the network manually and try again.');
+}
+
+export async function ensureWalletChain() {
+  if (!activeWallet) throw new Error('Connect a wallet first.');
+  const meta = getChainMeta(config.network);
+  const current = await providerChainId(activeWallet.provider);
+  chainId = current;
+  if (sameChain(current, meta.chainIdHex)) {
+    emit('court:wallet', walletState());
+    return meta;
+  }
+  try {
+    await activeWallet.provider.request({
+      method: 'wallet_switchEthereumChain',
+      params: [{ chainId: meta.chainIdHex }]
+    });
+  } catch (err) {
+    const unknown = err && (err.code === 4902 || err.code === '4902' || /unrecognized|not added|unknown chain/i.test(String((err.data && err.data.originalError && err.data.originalError.message) || err.message || '')));
+    if (!unknown) throw chainSwitchError(meta, err);
+    try {
+      await activeWallet.provider.request({
+        method: 'wallet_addEthereumChain',
+        params: [{
+          chainId: meta.chainIdHex,
+          chainName: meta.name,
+          nativeCurrency: meta.nativeCurrency,
+          rpcUrls: [meta.rpcUrl],
+          blockExplorerUrls: meta.explorer ? [meta.explorer] : []
+        }]
+      });
+      await activeWallet.provider.request({
+        method: 'wallet_switchEthereumChain',
+        params: [{ chainId: meta.chainIdHex }]
+      });
+    } catch (addErr) {
+      throw chainSwitchError(meta, addErr);
+    }
+  }
+  const after = await providerChainId(activeWallet.provider);
+  chainId = after;
+  if (!sameChain(after, meta.chainIdHex)) throw new Error('Your wallet did not switch to ' + meta.name + '.');
+  writeClient = null;
+  emit('court:wallet', walletState());
+  return meta;
+}
+
+// -- config ------------------------------------------------------------------
 
 export function getConfig() { return Object.assign({}, config); }
 
@@ -52,6 +359,7 @@ export function setConfig(patch) {
   writeClient = null;
   rpcClear();
   emit('court:config', config);
+  emit('court:wallet', walletState());
   return getConfig();
 }
 
@@ -67,7 +375,7 @@ export function hasContract() { return /^0x[0-9a-fA-F]{40}$/.test(config.contrac
 
 export function getAccount() { return account; }
 
-export function isConnected() { return !!account; }
+export function isConnected() { return Boolean(account); }
 
 export function shortAddress(value) {
   const text = String(value || '');
@@ -90,11 +398,12 @@ export function getReadClient() {
 
 export function getWriteClient() {
   if (!account) throw new Error('Connect a wallet first.');
+  if (!activeWallet) throw new Error('Connect a wallet first.');
   if (!writeClient) {
     writeClient = createClient({
       chain: getChain(),
       account: account,
-      provider: provider || window.ethereum
+      provider: activeWallet.provider
     });
   }
   return writeClient;
@@ -103,38 +412,6 @@ export function getWriteClient() {
 export function onWalletChange(fn) {
   listeners.push(fn);
   return function () { listeners = listeners.filter(function (item) { return item !== fn; }); };
-}
-
-export async function connectWallet(explicitProvider) {
-  const p = explicitProvider || window.ethereum;
-  if (!p) throw new Error('No wallet provider found. Install MetaMask or another EIP-1193 wallet.');
-  const accounts = await p.request({ method: 'eth_requestAccounts' });
-  const list = Array.isArray(accounts) ? accounts : [];
-  if (!list.length) throw new Error('The wallet returned no account.');
-  account = list[0];
-  provider = p;
-  writeClient = null;
-  if (typeof p.on === 'function') {
-    p.on('accountsChanged', function (next) {
-      const nextAccounts = Array.isArray(next) ? next : [];
-      account = nextAccounts.length ? nextAccounts[0] : null;
-      writeClient = null;
-      emit('court:wallet', { account: account, connected: !!account });
-    });
-    p.on('chainChanged', function () {
-      writeClient = null;
-      emit('court:wallet', { account: account, connected: !!account });
-    });
-  }
-  emit('court:wallet', { account: account, connected: true });
-  return account;
-}
-
-export async function disconnectWallet() {
-  account = null;
-  provider = null;
-  writeClient = null;
-  emit('court:wallet', { account: null, connected: false });
 }
 
 export async function readContract(functionName, args) {
@@ -152,6 +429,8 @@ export async function readContract(functionName, args) {
 
 export function normalizeError(err) {
   if (!err) return 'Unknown error.';
+  const code = err && err.code;
+  if (code === 4001 || code === '4001') return 'You rejected the request in your wallet.';
   const message = err.message || String(err);
   const expected = message.match(/\[EXPECTED\]\s*([\s\S]*)/);
   if (expected) return expected[1].trim();
@@ -205,6 +484,7 @@ function messageAllocations(recipients) {
 export async function writeContract(functionName, args, value, options) {
   if (!hasContract()) throw new Error('Set the DepositCourt contract address first.');
   if (!isConnected()) throw new Error('Connect a wallet before sending a transaction.');
+  await ensureWalletChain();
   const client = getWriteClient();
   const amount = value == null ? BigInt(0) : BigInt(value);
   const write = {

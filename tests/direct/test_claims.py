@@ -250,3 +250,40 @@ def test_refund_expired_returns_the_deposit(court, checkout_id, direct_vm, direc
     direct_vm.sender = direct_alice
     court.withdraw(checkout_id)
     assert court.get_court_stats()['withdrawn_total_atto'] == str(DEPOSIT)
+
+def test_idle_lease_cannot_be_closed_before_the_window(court, funded_id, direct_vm, direct_alice):
+    direct_vm.sender = direct_alice
+    with direct_vm.expect_revert('the idle window is still open'):
+        court.refund_idle(funded_id)
+
+
+def test_idle_lease_rejects_outsiders(court, funded_id, direct_vm, direct_bob):
+    window = int(court.get_policy()['idle_window_seconds'])
+    advance(direct_vm, window + 10)
+
+    direct_vm.sender = direct_bob
+    with direct_vm.expect_revert('only a party to this lease'):
+        court.refund_idle(funded_id)
+
+
+def test_idle_lease_returns_the_full_deposit(court, funded_id, direct_vm, direct_owner, direct_alice):
+    window = int(court.get_policy()['idle_window_seconds'])
+    advance(direct_vm, window + 10)
+
+    direct_vm.sender = direct_owner
+    court.refund_idle(funded_id)
+
+    lease = court.get_lease(funded_id)
+    assert lease['status'] == 'final'
+    assert lease['ruling_flags'] == ['NO_CHECKOUT']
+    assert int(lease['award_total_atto']) == 0
+    assert int(lease['refund_atto']) == DEPOSIT
+    assert 'idle_by' not in lease['deadlines']
+
+    direct_vm.sender = direct_alice
+    court.withdraw(funded_id)
+    tenant = court.get_party_record('tenant', direct_alice)
+    assert int(tenant['payout_atto']) == DEPOSIT
+
+    with direct_vm.expect_revert('which does not allow this action'):
+        court.refund_idle(funded_id)

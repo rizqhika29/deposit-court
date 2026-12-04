@@ -109,6 +109,12 @@ APPEAL_WINDOW = 7 * 24 * 3600
 STALL_WINDOW = 60 * 24 * 3600
 STALL_FALLBACK_PERCENT = 50
 
+# A funded lease that never records a checkout cannot stay frozen forever.
+# After this window either party may close it and return the whole deposit to the
+# tenant. The window is deliberately long: the contract has no on-chain tenancy
+# term, so this is a safety valve, not a way to end a tenancy early.
+IDLE_WINDOW = 365 * 24 * 3600
+
 DEFAULT_APPEAL_FEE_ATTO = 10 ** 15
 
 # Phrases that honest evidence almost never contains. They do not decide a case
@@ -1180,6 +1186,28 @@ class DepositCourt(gl.contract.Contract):
         )
 
     @gl.public.write
+    def refund_idle(self, lease_id: str) -> None:
+        lease = self._require_lease(lease_id)
+        self._require_status(lease, (STATUS_ACTIVE,))
+        sender = gl.message.sender_address
+        if sender != lease.tenant and sender != lease.landlord:
+            raise gl.vm.UserError(ERROR_EXPECTED + 'only a party to this lease may close an idle lease')
+        now = _now_ts()
+        if now <= int(lease.funded_ts) + IDLE_WINDOW:
+            raise gl.vm.UserError(ERROR_EXPECTED + 'the idle window is still open; the tenant may still record a checkout')
+        summary = 'The funded lease recorded no checkout inside the idle window, so it is closed and the full deposit returns to the tenant.'
+        self._settle_immediately(
+            lease,
+            0,
+            int(lease.deposit_atto),
+            summary,
+            ['NO_CHECKOUT'],
+            lease.claim_items,
+            'No checkout was recorded inside the idle window.',
+            STATUS_FINAL,
+        )
+
+    @gl.public.write
     def default_claim(self, lease_id: str) -> None:
         lease = self._require_lease(lease_id)
         self._require_status(lease, (STATUS_CLAIMED,))
@@ -1230,6 +1258,8 @@ class DepositCourt(gl.contract.Contract):
             deadlines['respond_by'] = int(lease.claim_ts) + RESPONSE_WINDOW
         if int(lease.appeal_deadline) > 0:
             deadlines['appeal_by'] = int(lease.appeal_deadline)
+        if lease.status == STATUS_ACTIVE:
+            deadlines['idle_by'] = int(lease.funded_ts) + IDLE_WINDOW
         if lease.status == STATUS_DISPUTED:
             deadlines['stall_by'] = int(lease.rebuttal_ts) + STALL_WINDOW
         return {
@@ -1278,6 +1308,8 @@ class DepositCourt(gl.contract.Contract):
             deadline = int(lease.checkout_ts) + CLAIM_WINDOW
         if lease.status == STATUS_CLAIMED:
             deadline = int(lease.claim_ts) + RESPONSE_WINDOW
+        if lease.status == STATUS_ACTIVE:
+            deadline = int(lease.funded_ts) + IDLE_WINDOW
         if lease.status == STATUS_RESOLVED:
             deadline = int(lease.appeal_deadline)
         if lease.status == STATUS_DISPUTED:
@@ -1397,6 +1429,7 @@ class DepositCourt(gl.contract.Contract):
             'claim_window_seconds': CLAIM_WINDOW,
             'response_window_seconds': RESPONSE_WINDOW,
             'appeal_window_seconds': APPEAL_WINDOW,
+            'idle_window_seconds': IDLE_WINDOW,
             'stall_window_seconds': STALL_WINDOW,
             'stall_fallback_percent': STALL_FALLBACK_PERCENT,
             'min_standards_chars': MIN_STANDARDS_CHARS,

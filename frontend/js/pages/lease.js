@@ -435,6 +435,20 @@ function rulingCard(lease, rulings, flags, ops) {
       children.push(smallButton(state.form === 'checkout' ? 'Hide move-out form' : 'Record move-out', function () { state.form = state.form === 'checkout' ? null : 'checkout'; paint(); }, state.form !== 'checkout'));
     }
 
+    if (status === 'active') {
+      const idleBy = Number((lease.deadlines && lease.deadlines.idle_by) || 0);
+      if (idleBy > 0) {
+        children.push(el('p', { class: 'muted small' }, now > idleBy
+          ? 'No checkout was recorded inside the idle window. Either party can close the lease and return the full deposit to the tenant; this is a safety valve, not a tenancy termination.'
+          : 'If no checkout is recorded by ' + formatTs(idleBy) + ', either party may close the lease and return the full deposit to the tenant. This is a last-resort release for a funded lease that was left untouched.'));
+        if (now > idleBy && role) {
+          children.push(smallButton('Close the idle lease', function (event) {
+            confirmRun(event.currentTarget, 'Close the idle lease', 'A year passed without a move-out record. The lease is closed and the full deposit returns to the tenant. This does not terminate a tenancy and cannot be undone.', function () { return writeContract('refund_idle', [lease.id]); });
+          }, true));
+        }
+      }
+    }
+
     if (status === 'checkout') {
       const claimBy = Number((lease.deadlines && lease.deadlines.claim_by) || 0);
       if (role === 'landlord' && (claimBy === 0 || now <= claimBy)) {
@@ -545,6 +559,7 @@ function rulingCard(lease, rulings, flags, ops) {
   function deadlinesCard(lease, now) {
     const deadlines = lease.deadlines || {};
     const rows = [];
+    if (Number(deadlines.idle_by || 0) > 0) rows.push(deadlineRow('Idle lease closes after', deadlines.idle_by, now));
     if (Number(deadlines.claim_by || 0) > 0) rows.push(deadlineRow('Landlord files a claim by', deadlines.claim_by, now));
     if (Number(deadlines.respond_by || 0) > 0) rows.push(deadlineRow('Tenant responds by', deadlines.respond_by, now));
     if (Number(deadlines.appeal_by || 0) > 0) rows.push(deadlineRow('Appeal window closes', deadlines.appeal_by, now));
@@ -619,6 +634,7 @@ function rulingCard(lease, rulings, flags, ops) {
       ])),
       el('dl', { class: 'kv' }, [
         kv('Deposit', formatGen(lease.deposit_atto, { places: 3 })),
+        kv('Idle window', policy ? String(Math.round(Number(policy.idle_window_seconds || 0) / 86400)) + ' days' : '365 days'),
         kv('Claim window', policy ? String(Math.round(Number(policy.claim_window_seconds || 0) / 86400)) + ' days' : '30 days'),
         kv('Response window', policy ? String(Math.round(Number(policy.response_window_seconds || 0) / 86400)) + ' days' : '14 days'),
         kv('Appeal window', policy ? String(Math.round(Number(policy.appeal_window_seconds || 0) / 86400)) + ' days' : '7 days'),

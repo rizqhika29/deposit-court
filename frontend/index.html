@@ -5,22 +5,25 @@
 <meta name="viewport" content="width=device-width, initial-scale=1" />
 <title>DepositCourt - on-chain adjudication for rental deposits</title>
 <meta name="description" content="DepositCourt is a GenLayer small-claims court for rental deposits: itemized claims, evidence-bound rulings, and pull-model payouts." />
-<meta name="theme-color" content="#080b12" />
+<meta name="theme-color" content="#efe7d5" />
 <link rel="icon" type="image/svg+xml" href="./favicon.svg" />
-<link rel="stylesheet" href="./css/base.css?v=1" />
-<link rel="stylesheet" href="./css/app.css?v=1" />
+<link rel="preconnect" href="https://fonts.googleapis.com" />
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+<link href="https://fonts.googleapis.com/css2?family=Fraunces:ital,opsz,wght@0,9..144,400;0,9..144,500;0,9..144,600;1,9..144,500&family=IBM+Plex+Mono:wght@400;500&family=Inter:wght@400;500;600&display=swap" rel="stylesheet" />
+<link rel="stylesheet" href="./css/base.css?v=2" />
+<link rel="stylesheet" href="./css/app.css?v=2" />
 <script>
 window.addEventListener('error', function (e) {
   var app = document.getElementById('app');
   if (app && !app.children.length) {
-    app.innerHTML = '<div style="padding:24px;color:#ffb4b4;font-family:monospace;white-space:pre-wrap">Frontend load error:\n' + (e.message || e.error || 'Unknown error') + '</div>';
+    app.innerHTML = '<div style="padding:24px;color:#8d3a34;font-family:monospace;white-space:pre-wrap">Frontend load error:\n' + (e.message || e.error || 'Unknown error') + '</div>';
   }
 });
 window.addEventListener('unhandledrejection', function (e) {
   var app = document.getElementById('app');
   if (app && !app.children.length) {
     var msg = (e.reason && (e.reason.message || e.reason)) || 'Unhandled rejection';
-    app.innerHTML = '<div style="padding:24px;color:#ffb4b4;font-family:monospace;white-space:pre-wrap">Frontend load error:\n' + msg + '</div>';
+    app.innerHTML = '<div style="padding:24px;color:#8d3a34;font-family:monospace;white-space:pre-wrap">Frontend load error:\n' + msg + '</div>';
   }
 });
 </script>

@@ -11,7 +11,8 @@ the standard and the evidence, and the contract settles a bounded, itemized awar
 No landlord can unilaterally keep a deposit, and no tenant can stonewall a justified
 claim: the ruling is produced by independent validators, capped by deterministic rules
 that the model cannot override, paid out through a pull model, and a bounded stall
-fallback stops a permanently undecidable dispute from locking the deposit.
+fallback stops a permanently undecidable dispute from locking the deposit, and a funded lease
+that is never checked out can be released after a long idle window.
 
 ## Why GenLayer
 
@@ -33,6 +34,7 @@ open -> active -> checkout -> claimed -> disputed -> resolved -> final
           |          |          |                     +-- settle_stalled (after stall window) --> final
           |          |          +-- accept_claim / default_claim --> final
           |          +-- refund_expired (no claim filed) --> final
+          +-- refund_idle (no checkout after idle window) --> final
           +-- cancel_lease --> cancelled
 ```
 
@@ -50,6 +52,10 @@ Missing the claim window lets the tenant take the full deposit (`refund_expired`
 Missing the response window lets the landlord take the filed claim (`default_claim`).
 A disputed case that never receives a stable ruling is not locked forever: after the
 60-day stall window, `settle_stalled` splits the claimed amount evenly and finalizes.
+A funded lease where the tenant never records a checkout is also a dead end; after the
+365-day idle window either party may call `refund_idle`, which closes the case and returns
+the full deposit to the tenant. This is a one-year safety valve, not a way to end a tenancy
+early: the contract has no on-chain lease term, so it cannot know when a tenancy ends.
 
 ## Project layout
 
@@ -96,8 +102,8 @@ The script quotes the current Studio fees, deploys with `args=[appeal_fee_atto]`
 for finalization and prints the contract address.
 
 A live instance is deployed on **studionet** at
-`0x248408ea876Ceecac5AD428332022b5993C89E6D` (deploy tx
-`0xa88ecaec7c8306fe0ad6d60515d7398d44b40c515de9bb7521bd2def1d6aa222`) with an appeal
+`0x56a95BE5983dc099aACBD3AB06adDF71D7DbeAd6` (deploy tx
+`0x5825452bced77b7de6f3c91c70adc67001c275504af5d23d451c75a674533f00`) with an appeal
 fee of `1000000000000000` atto (0.001 GEN). The frontend defaults to that address, so
 the deployed app works without pasting anything; each deployment gets a fresh address, so
 re-run the command whenever the contract changes and update the default.
@@ -151,6 +157,7 @@ JSON arguments are strings containing JSON arrays.
 | `finalize(lease_id)` | anyone | Closes a `resolved` lease after its appeal window. |
 | `settle_stalled(lease_id)` | anyone | After the 60-day stall window, splits every claimed item 50/50 and finalizes a `disputed` case whose adjudication never stabilized. |
 | `refund_expired(lease_id)` | tenant | Takes the full deposit when no claim was filed within 30 days. |
+| `refund_idle(lease_id)` | either party | After the 365-day idle window, closes a funded lease whose tenant never recorded a checkout and returns the full deposit to the tenant. |
 | `default_claim(lease_id)` | landlord | Takes the filed claim when the tenant did not respond within 14 days. |
 | `withdraw(lease_id)` | both parties | Transfers the caller party payout, once. |
 
@@ -163,7 +170,7 @@ JSON arguments are strings containing JSON arrays.
 | `get_leases(offset, limit)` | A page of lease summaries. |
 | `get_court_stats()` | Lease counts by status, closed count, total withdrawn, policy constants. |
 | `get_party_record(role, address)` | Cases, filed value and payout for a landlord or tenant. |
-| `get_policy()` | The immutable rules: categories, limits, windows (including `stall_window_seconds`), percent step and tolerance, fallback percent. |
+| `get_policy()` | The immutable rules: categories, limits, windows (including `idle_window_seconds` and `stall_window_seconds`), percent step and tolerance, fallback percent. |
 
 ### JSON shapes
 
@@ -214,6 +221,8 @@ those stored sources and never reads the earlier ruling's prose.
 * If no claim-evidence page can be read, physical items are forced to 0%.
 * If adjudication never stabilizes, `settle_stalled` finalizes 60 days after the contest
   with a deterministic 50/50 split of every claimed item, so funds cannot be locked forever.
+* A funded lease that never records a checkout is closed after 365 idle days by either
+  party, returning the full deposit to the tenant (no claim could exist without a checkout).
 * The total award can never exceed the filed claim or the deposit.
 * Only the recorded landlord or tenant can act on their side of a case.
 * Windows are enforced from the transaction timestamp, so every validator agrees.
@@ -233,13 +242,13 @@ The frontend strips the prefix and shows the rest verbatim.
 ## Testing
 
 ```powershell
-.\.venv\Scripts\python.exe -m pytest tests/direct -q            # 47 deterministic tests
+.\.venv\Scripts\python.exe -m pytest tests/direct -q            # 50 deterministic tests
 .\.venv\Scripts\python.exe -m pytest tests/integration -v -s --network localnet
 ```
 
 The direct suite covers the full lifecycle, every rejection path, the adjudication
 happy path, injection capping, unreadable evidence, quantization, validator agreement
-(including a ±10-point boundary), appeals, defaults, expiry, stall fallback and payouts. The integration suite repeats
+(including a ±10-point boundary), appeals, defaults, expiry, the idle safety valve, stall fallback and payouts. The integration suite repeats
 the money flows through real consensus on a Studio network.
 
 ## Security notes
