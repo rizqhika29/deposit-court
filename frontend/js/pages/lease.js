@@ -501,7 +501,18 @@ function rulingCard(lease, rulings, flags, ops) {
     }
 
     if (status === 'final') {
-      children.push(el('p', { class: 'muted small' }, 'The case is final. Withdraw the balance credited to your side.'));
+      const me = String(getAccount() || '').toLowerCase();
+      const isLandlord = String(lease.landlord || '').toLowerCase() === me;
+      const isTenant = String(lease.tenant || '').toLowerCase() === me;
+      const already = isLandlord ? lease.landlord_withdrawn : lease.tenant_withdrawn;
+      const credit = isLandlord ? lease.award_total_atto : lease.refund_atto;
+      if ((isLandlord || isTenant) && !already && BigInt(credit || 0) > 0n) {
+        children.push(smallButton('Withdraw ' + formatGen(credit, { places: 3 }), function (event) {
+          confirmRun(event.currentTarget, 'Withdraw', 'This transfers the balance credited to your side. Your side of the case then closes.', function () { return writeContract('withdraw', [lease.id]); });
+        }, true));
+      } else {
+        children.push(el('p', { class: 'muted small' }, 'The case is final. Withdraw the balance credited to your side.'));
+      }
     }
 
     if (status === 'cancelled') {
