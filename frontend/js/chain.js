@@ -175,7 +175,7 @@ function receiptOutcome(receipt) {
   return { ok: ok, status: status, exec: exec };
 }
 
-export const MESSAGE_METHODS = ['withdraw'];
+export const MESSAGE_METHODS = ['withdraw', 'appeal'];
 export const MESSAGE_FEE_BUDGET = 10000000000000000n;
 
 export async function writeContract(functionName, args, value) {

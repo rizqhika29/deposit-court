@@ -25,7 +25,7 @@ APPEAL_FEE = GEN // 1000
 MAX_ATTEMPTS = 3
 # Methods that emit an external transfer need a message-fee budget during
 # estimation, otherwise the child message is quoted below the network minimum.
-MESSAGE_METHODS = ("withdraw",)
+MESSAGE_METHODS = ("withdraw", "appeal")
 MESSAGE_FEE_BUDGET = str(10 ** 16)
 
 STANDARD = (

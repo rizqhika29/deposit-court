@@ -77,9 +77,10 @@ frontend/
 ## Notes
 
 - Reads are cached briefly and pass through a small rate-limit gate; a write clears the cache.
-- `withdraw` emits an external GEN transfer, so its fee quote asks for a positive
-  `totalMessageFees` budget (0.01 GEN); ordinary writes skip that field. Without it the child
-  message is quoted below the network minimum and the transaction is rejected.
+- `withdraw` (payout) and `appeal` (bond) emit an external GEN transfer, so their fee quote
+  asks for a positive `totalMessageFees` budget (0.01 GEN); ordinary writes skip that field.
+  Without it the child message is quoted below the network minimum and the transaction is
+  rejected.
 - The UI never derives an award locally. Percentages shown are the values returned by the contract.
 - Evidence links open in a new tab with `rel="noopener noreferrer"`; the app never renders
   evidence HTML, only text.
