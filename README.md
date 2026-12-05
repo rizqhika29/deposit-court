@@ -68,6 +68,8 @@ deposit-court/
   scripts/localnet.py               localnet helper (start/stop/status/integration)
   frontend/                         static SPA built on genlayer-js
   docs/ARCHITECTURE.md              design, threat model, determinism checklist
+  docs/LIVE_VERIFICATION.md         evidence from the canonical studionet run
+  vercel.json                       static deployment configuration
   gltest.config.yaml                network configuration for gltest
 ```
 
@@ -76,6 +78,8 @@ deposit-court/
 Requires Python 3.12+ and the `genlayer` CLI (`npm install -g genlayer`).
 
 ```powershell
+git clone https://github.com/rizqhika29/deposit-court.git
+cd deposit-court
 python -m venv .venv
 .\.venv\Scripts\Activate.ps1
 pip install -r requirements.txt
@@ -154,10 +158,30 @@ paths are covered by the direct suite because a live network cannot be warped.
 python -m http.server 8080 --directory frontend
 ```
 
-Open <http://localhost:8080>, connect a wallet, paste the deployed contract address
-(stored in `localStorage`) and pick the network. The UI covers lease creation, joining,
-checkout, claims, rebuttal, adjudication, appeals, finalization and withdrawals, and
-shows each claimed item with its ruled percentage and awarded amount.
+Open <http://localhost:8080>. The canonical studionet address is prefilled and the
+network defaults to Studio testnet; use **Court settings** to target another deployment.
+The UI covers lease creation, joining, checkout, claims, rebuttal, adjudication, appeals,
+finalization and withdrawals, and shows each claimed item with its ruled percentage and
+awarded amount. See [frontend/README.md](frontend/README.md) for the wallet and case-action
+details.
+
+### Deploy the frontend
+
+The repository ships `vercel.json` for a static deployment. Import
+<https://github.com/rizqhika29/deposit-court> into Vercel, keep the project root at the
+repository root, choose **Other** as the framework if Vercel asks, and deploy. Vercel uses
+`frontend/` as the output directory; there is no npm install and no build step.
+
+From a logged-in Vercel CLI, the same deployment is:
+
+```powershell
+vercel --prod
+```
+
+The site runs on HTTPS, so EIP-6963 browser wallets connect normally, and the frontend
+reads Studio through `https://studio.genlayer.com/api` directly (the RPC allows browser
+CORS). To point the deployed app at a different court, change `DEFAULT_CONFIG.contract`
+in `frontend/js/chain.js` and redeploy.
 
 ## Contract API
 

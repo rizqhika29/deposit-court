@@ -202,9 +202,12 @@
   #settings-button { display: none; }
   .page { padding-top: 30px; }
   .page-head { align-items: flex-start; flex-direction: column; }
-  .lease-row { grid-template-columns: minmax(0, 1fr) auto 22px; gap: 10px; }
+  .lease-row { grid-template-columns: minmax(0, 1fr) auto auto; gap: 10px; }
   .lease-row .l-money.claim { display: none; }
+  .lease-row .l-arrow { display: none; }
   .lease-row > div:nth-child(2) { justify-self: end; }
+  .seg { display: flex; flex-wrap: wrap; width: 100%; }
+  .seg button { flex: 1 1 22%; padding: 7px 6px; font-size: 9.5px; }
   .lease-head h1 { font-size: 27px; }
   .record .record-stats { grid-template-columns: minmax(0, 1fr); }
   .stats-grid { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); }

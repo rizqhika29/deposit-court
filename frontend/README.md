@@ -15,6 +15,13 @@ Any other static server works too (for example `npx serve frontend`). Opening `i
 the filesystem mostly works, but a local server is recommended so module imports and clipboard
 access behave normally.
 
+## Deploy
+
+The repository root contains `vercel.json`, which publishes this folder as a static site with
+no build step. Import the GitHub repository into Vercel and deploy with the project root at the
+repository root; see the root [README](../README.md#deploy-the-frontend). The app is a hash
+router, so no rewrite rules are needed.
+
 ## Configure the court
 
 1. Connect an EIP-1193 wallet (MetaMask, Rabby, ...).

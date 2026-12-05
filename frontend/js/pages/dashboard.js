@@ -23,6 +23,7 @@ function docketRow(summary, navigate) {
     ? formatGen(award, { places: 2 })
     : (claim !== '0' ? formatGen(claim, { places: 2 }) : formatGen(summary.deposit_atto || '0', { places: 2 }));
   const moneyLabel = settled ? 'award' : (claim !== '0' ? 'claim' : 'deposit');
+  const showDeposit = settled || claim !== '0';
   return el('div', {
     class: 'lease-row',
     role: 'button',
@@ -42,10 +43,12 @@ function docketRow(summary, navigate) {
       el('div', { class: 'mono' }, money),
       el('div', { class: 'l-meta' }, moneyLabel)
     ]),
-    el('div', { class: 'l-money claim' }, [
-      el('div', { class: 'mono' }, formatGen(summary.deposit_atto || '0', { places: 2 })),
-      el('div', { class: 'l-meta' }, 'deposit')
-    ]),
+    showDeposit
+      ? el('div', { class: 'l-money claim' }, [
+          el('div', { class: 'mono' }, formatGen(summary.deposit_atto || '0', { places: 2 })),
+          el('div', { class: 'l-meta' }, 'deposit')
+        ])
+      : el('div', { class: 'l-money claim', 'aria-hidden': 'true' }),
     el('div', { class: 'l-arrow' }, '\u2192')
   ]);
 }
