@@ -123,6 +123,29 @@ limit of at least 1,000,000 and a max gas price. A quote with only `totalMessage
 is rejected by GenVM (`fee below_minimum`) and a gas limit that is too low returns
 `ExternalAllocationInvalid`. The tests and the frontend build these allocations.
 
+### Live on-chain tests (canonical studionet instance)
+
+`tests/integration/test_canonical_onchain.py` attaches to the deployed canonical
+contract instead of deploying a fresh one, so it proves the live instance itself:
+
+```powershell
+.\.venv\Scripts\gltest.exe tests/integration/test_canonical_onchain.py -v -s `
+    --network studionet --default-wait-interval=8000 --default-wait-retries=60
+```
+
+Set `DEPOSIT_COURT_ADDRESS` to target another deployment with the same policy.
+The file paces RPC calls (Studio allows 30 requests/minute) and retries transient
+timeouts. Full evidence is in [docs/LIVE_VERIFICATION.md](docs/LIVE_VERIFICATION.md).
+The three live flows passed against
+`0x56a95BE5983dc099aACBD3AB06adDF71D7DbeAd6` with all six views and all fifteen
+write methods exercised. State-changing paths cover create, fund, checkout, claim,
+accept, contest, adjudicate, appeal, withdraw and cancel. Adversarial probes cover
+outsiders, wrong roles, wrong deposit and bond amounts, early unlocks, duplicate
+actions, unknown leases, bad pagination and oversized evidence. The time-locked
+unlocks (`finalize`, `refund_expired`, `default_claim`, `settle_stalled`,
+`refund_idle`) are invoked against their live guard, while their elapsed-time happy
+paths are covered by the direct suite because a live network cannot be warped.
+
 ### Frontend
 
 `frontend/` is a static SPA with no build step:
@@ -244,12 +267,14 @@ The frontend strips the prefix and shows the rest verbatim.
 ```powershell
 .\.venv\Scripts\python.exe -m pytest tests/direct -q            # 50 deterministic tests
 .\.venv\Scripts\python.exe -m pytest tests/integration -v -s --network localnet
+.\.venv\Scripts\gltest.exe tests/integration/test_canonical_onchain.py -v -s --network studionet
 ```
 
 The direct suite covers the full lifecycle, every rejection path, the adjudication
 happy path, injection capping, unreadable evidence, quantization, validator agreement
 (including a ±10-point boundary), appeals, defaults, expiry, the idle safety valve, stall fallback and payouts. The integration suite repeats
-the money flows through real consensus on a Studio network.
+the money flows through real consensus on a fresh Studio deployment, and the live
+suite repeats them against the canonical deployment without redeploying.
 
 ## Security notes
 
