@@ -172,6 +172,12 @@ The repository ships `vercel.json` for a static deployment. Import
 repository root, choose **Other** as the framework if Vercel asks, and deploy. Vercel uses
 `frontend/` as the output directory; there is no npm install and no build step.
 
+If the project was created with **Root Directory** set to `frontend`, that layout is also
+supported: `frontend/vercel.json` sets the output directory to the folder itself. Do not
+set both Root Directory and Output Directory to `frontend`; that resolves to
+`frontend/frontend` and fails with `STATIC_BUILD_NO_OUT_DIR`. In that case, clear the
+explicit Output Directory override in **Project Settings → Build and Deployment** and redeploy.
+
 From a logged-in Vercel CLI, the same deployment is:
 
 ```powershell

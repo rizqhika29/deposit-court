@@ -19,8 +19,9 @@ access behave normally.
 
 The repository root contains `vercel.json`, which publishes this folder as a static site with
 no build step. Import the GitHub repository into Vercel and deploy with the project root at the
-repository root; see the root [README](../README.md#deploy-the-frontend). The app is a hash
-router, so no rewrite rules are needed.
+repository root; see the root [README](../README.md#deploy-the-frontend). This folder also
+has its own `vercel.json` for the case where Vercel uses `frontend` as the project Root
+Directory. The app is a hash router, so no rewrite rules are needed.
 
 ## Configure the court
 
