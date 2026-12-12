@@ -91,6 +91,29 @@ item ids and order, a verdict in `FULL | PARTIAL | NONE`, a percentage in 5-poin
 steps between 0 and 100, an award equal to `amount * percent // 100`, and
 `award_total_atto + refund_atto == deposit_atto` before and after appeal.
 
+## Steward review: evidence admission
+
+Steward review identified two evidence defects, both fixed in the contract and in
+this repository:
+
+* The tenant contest sources were stored but never fetched, so neither the primary
+  review nor an appeal could see the tenant rebuttal evidence. `contest` is now the
+  fourth `EVIDENCE_GROUPS` member and is fetched in both review paths.
+* Earlier evidence groups could exhaust the shared page budget before later
+  accepted sources were read. Admission is now round-robin across the four groups
+  under a fixed budget of 6 pages and 2 images, and every unfetched slot is kept in
+  the prompt and the digest with an explicit marker, so accepted evidence is never
+  silently skipped. Unfetched slots also raise the `EVIDENCE_BUDGET` ruling flag.
+
+Regression coverage lives in `tests/direct/test_evidence_review.py`: the primary
+review and the appeal both see the contest source, a case that stores five move-in
+and five move-out pages still admits its claim and contest sources, and an
+unreachable contest source is still listed as admitted and read-failed.
+
+The digest and coverage documentation in [ARCHITECTURE.md](ARCHITECTURE.md) now
+describe the implemented guarantee (group, url, admission decision and read result
+per stored source; bodies are not hashed), instead of the earlier body-hash claim.
+
 ## Limitation
 
 The elapsed-time happy paths for `finalize` (7-day appeal window), `refund_expired`

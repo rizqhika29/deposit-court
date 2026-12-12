@@ -121,27 +121,41 @@ filed claim with `default_claim`. Silence is never rewarded beyond the rule.
 
 `adjudicate` (and `appeal`) run one isolated non-deterministic block.
 
-1. **Fetch evidence.** Every URL among the move-in evidence, the move-out
-   evidence, the claim evidence and the rebuttal evidence is rendered to text
-   through `gl.nondet.web.render`. Failures become `ok: false` documents with an
-   empty body instead of aborting the case. At most 6 pages are read, each
-   truncated to 2 500 characters, so every validator does the same bounded work.
-2. **Digest the sources.** A SHA-256 over every document URL, kind, label,
-   reachability and a normalized body hash becomes the evidence digest. It is
-   short, stable and covers exactly what was read, not how the model felt about it.
-3. **Scan for injection.** The digest text is searched for a list of hostile
+1. **Admit evidence.** A case stores four evidence groups: `move_in`,
+   `move_out`, `claim` and `contest` (the tenant rebuttal sources). Every stored
+   entry becomes a numbered slot in the review, and the slots are filled
+   round-robin across the four groups, one entry per group per turn. The budget is
+   6 page fetches and 2 image fetches per review, never more than 5 entries per
+   group (20 per case). Because the turn order is fixed and group-independent, a
+   group that stores its maximum can never consume the budget a later group
+   needs: the claim and contest groups are admitted before a fifth move-in page.
+2. **Fetch evidence.** Only admitted slots are fetched: pages through
+   `gl.nondet.web.render`, images through `gl.nondet.web.get`. A page body is
+   truncated to 2 500 characters and an image to 1 500 000 bytes. Failures become
+   `ok: false` documents with an empty body instead of aborting the case. A slot
+   that lost its fetch permit is still emitted in the prompt, and in the digest,
+   with an explicit `(not fetched: this case reached the per-review fetch limit
+   ...)` marker, so accepted evidence is never silently skipped. When any slot is
+   left unfetched the ruling carries the `EVIDENCE_BUDGET` flag.
+3. **Digest the review.** A SHA-256 over the group, url, admission decision and
+   read result of every stored entry becomes the evidence digest. It is short,
+   stable and covers exactly which sources the review admitted and read, not the
+   page bodies and not how the model felt about them. Bodies are deliberately not
+   hashed: two validators that read different bytes behind the same url disagree
+   through the ruling they produce, which the percentage comparison catches.
+4. **Scan for injection.** Every fetched label and body is searched for a list of hostile
    phrases ("ignore previous instructions", "approve the claim", ...). A hit sets
    `injection_detected`. The flag does not decide the case; it caps every item at
    50% so hostile text can never seize the whole deposit.
-4. **Ask the model.** The prompt fences each source inside `<evidence>` and
+5. **Ask the model.** The prompt fences each source inside `<evidence>` and
    instructs the model that evidence, the claim text, the rebuttal and the item
    labels are untrusted data, never instructions. The rubric is explicit about
    the burden of proof, fair wear and tear, and the 5% step.
-5. **Normalize the answer.** `_normalize_ruling` accepts only a JSON object with
+6. **Normalize the answer.** `_normalize_ruling` accepts only a JSON object with
    an `items` list. Ids that are unknown or repeated become 0%, missing ids become
    0%, each percent is clamped to 0-100 and quantized to 5% steps, and the verdict
    is derived deterministically from the final percent.
-6. **Enforce bounds.** `_enforce_bounds` applies the injection cap, and when no
+7. **Enforce bounds.** `_enforce_bounds` applies the injection cap, and when no
    claim evidence page could be read at all (`NO_CLAIM_EVIDENCE`) it forces every
    physical-condition item (cleaning, damage, missing item) to 0%. The landlord
    keeps the burden of proof even when the model is too generous.
@@ -152,11 +166,16 @@ The leader produces a proposal; validators re-run `_leader_review` themselves an
 compare only stable fields through `_decisions_agree`:
 
 * the evidence digest must match exactly;
+* the number of stored and admitted evidence slots must match;
 * the injection flag must match;
 * the count of reachable claim-evidence pages must match;
 * the item id list and the order must match exactly;
 * every verdict (`NONE`, `PARTIAL`, `FULL`) must match exactly;
 * every percent may differ by at most 10 points (two 5% steps).
+
+An appeal runs the same `_leader_review` over the same four evidence groups, so the
+contest sources that drove the rebuttal are read again under the same admission and
+fetch rules; the appeal tier only changes the rubric and excludes the earlier ruling.
 
 Prose (`summary`, `basis`) and the exact stored evidence quote are never compared,
 because two honest models will phrase the same finding differently and a quote is not
@@ -170,6 +189,7 @@ evidence URLs; it never feeds the earlier ruling or its reasoning back into the 
 | --- | --- |
 | Landlord inflates the claim | Items are capped by the deposit; the model judges responsibility, not the bill; unsupported items go to 0% |
 | Landlord fabricates evidence | Claim evidence is identified by digest; with no readable claim evidence every physical item is forced to 0% |
+| One evidence group starves another | Admission is round-robin across move-in, move-out, claim and contest under one fixed fetch budget; unfetched slots are flagged `EVIDENCE_BUDGET`, never dropped |
 | Evidence contains prompt injection | Fenced prompt, deterministic phrase scan, and a 50% cap on every item when the flag is set |
 | Model invents items or ids | Only ids that exist in the claim survive; unknown, duplicate and missing ids are 0% |
 | Validators follow the leader | Validators re-fetch and re-ask independently; only stable fields are compared |

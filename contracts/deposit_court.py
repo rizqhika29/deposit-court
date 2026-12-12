@@ -65,12 +65,18 @@ CATEGORIES = (
 PHYSICAL_CATEGORIES = ('cleaning', 'damage', 'missing_item')
 
 # Evidence limits. Pages and images are capped so every validator does the same
-# work and the prompt stays inside a predictable budget.
+# work and the prompt stays inside a predictable budget. Each case can store four
+# evidence groups (move-in, move-out, claim, contest); admission is per group and
+# round-robin, so one group can never spend the budget of a later group.
 MAX_EVIDENCE = 5
+MAX_EVIDENCE_TOTAL = 20
 MAX_URL_CHARS = 400
 MAX_LABEL_CHARS = 140
 MAX_PAGES = 6
 MAX_IMAGES = 2
+EVIDENCE_GROUPS = ('move_in', 'move_out', 'claim', 'contest')
+# Group whose reachability drives the NO_CLAIM_EVIDENCE / EVIDENCE_PARTIAL flags.
+PRIMARY_GROUP = 'claim'
 MAX_IMAGE_BYTES = 1500000
 MAX_PAGE_CHARS = 2500
 MAX_STANDARDS_CHARS = 4000
@@ -198,6 +204,9 @@ class Lease:
     appeal_previous_award_atto: u256
     appeal_new_award_atto: u256
     appeal_deadline: u256
+    ruling_evidence_digest: str
+    ruling_evidence_admitted: u256
+    ruling_evidence_stored: u256
     created_ts: u256
     funded_ts: u256
     resolved_ts: u256
@@ -398,65 +407,112 @@ def _normalize_claim_items(raw: str, deposit_atto: int) -> str:
     return json.dumps(normalized, sort_keys=True)
 
 
+def _admitted_entries(groups: dict, page_limit: int, image_limit: int) -> list:
+    """Admit stored evidence into the review under explicit, order-fair limits.
+
+    Every stored entry becomes a slot in the review, in a fixed order. Slots are
+    filled round-robin across the four evidence groups, so a group that stores
+    its maximum can never consume the budget that a later group would need. A
+    slot that did not win a fetch permit keeps its place in the prompt and the
+    digest but is marked unread, so it can never be silently dropped.
+    """
+    groups_by_name = {}
+    for group in EVIDENCE_GROUPS:
+        groups_by_name[group] = list(groups.get(group) or [])
+    slots = []
+    while True:
+        added = False
+        for group in EVIDENCE_GROUPS:
+            if len(groups_by_name[group]) > 0:
+                slots.append({
+                    'group': group,
+                    'entry': groups_by_name[group].pop(0),
+                    'admitted': False,
+                })
+                added = True
+        if not added:
+            break
+    page_budget = 0
+    image_budget = 0
+    for slot in slots:
+        if str(slot['entry'].get('kind', 'page')) == 'image':
+            if image_budget < image_limit:
+                image_budget = image_budget + 1
+                slot['admitted'] = True
+        elif page_budget < page_limit:
+            page_budget = page_budget + 1
+            slot['admitted'] = True
+    return slots
+
+
 def _fetch_documents(payload: dict) -> list:
+    groups = {}
+    for group in EVIDENCE_GROUPS:
+        groups[group] = payload.get(group + '_evidence') or []
+    total = 0
+    for group in EVIDENCE_GROUPS:
+        total = total + len(groups[group])
+    if total > MAX_EVIDENCE_TOTAL:
+        raise gl.vm.UserError(ERROR_LLM + 'the case stores more evidence than the review budget allows')
     documents = []
-    page_budget = [0]
-    image_budget = [0]
-    groups = (
-        ('move_in', payload.get('move_in_evidence') or []),
-        ('move_out', payload.get('move_out_evidence') or []),
-        ('claim', payload.get('claim_evidence') or []),
-    )
-    for group_name, entries in groups:
-        for entry in entries:
-            url = str(entry.get('url', ''))
-            kind = str(entry.get('kind', 'page'))
-            label = str(entry.get('label', ''))
-            document = {
-                'group': group_name,
-                'url': url,
-                'kind': kind,
-                'label': label,
-                'ok': False,
-                'text': '',
-                'image': None,
-            }
-            try:
-                if kind == 'image':
-                    if image_budget[0] >= MAX_IMAGES:
-                        documents.append(document)
-                        continue
-                    image_budget[0] = image_budget[0] + 1
-                    response = gl.nondet.web.get(url)
-                    body = b''
-                    status = 0
-                    if response is not None:
-                        body = response.body if response.body is not None else b''
-                        status = int(response.status)
-                    if status >= 200 and status < 300 and len(body) > 0 and len(body) <= MAX_IMAGE_BYTES:
-                        document['ok'] = True
-                        document['image'] = bytes(body)
-                else:
-                    if page_budget[0] >= MAX_PAGES:
-                        documents.append(document)
-                        continue
-                    page_budget[0] = page_budget[0] + 1
-                    rendered = gl.nondet.web.render(url, mode='text')
-                    text = rendered if isinstance(rendered, str) else str(rendered)
-                    text = ' '.join(text.split())[:MAX_PAGE_CHARS]
-                    if len(text) > 0:
-                        document['ok'] = True
-                        document['text'] = text
-            except Exception:
-                document['ok'] = False
+    for slot in _admitted_entries(groups, MAX_PAGES, MAX_IMAGES):
+        entry = slot['entry']
+        url = str(entry.get('url', ''))
+        kind = str(entry.get('kind', 'page'))
+        document = {
+            'group': slot['group'],
+            'url': url,
+            'kind': kind,
+            'label': str(entry.get('label', '')),
+            'admitted': bool(slot['admitted']),
+            'ok': False,
+            'text': '',
+            'image': None,
+        }
+        if not document['admitted']:
             documents.append(document)
+            continue
+        try:
+            if kind == 'image':
+                response = gl.nondet.web.get(url)
+                body = b''
+                status = 0
+                if response is not None:
+                    body = response.body if response.body is not None else b''
+                    status = int(response.status)
+                if status >= 200 and status < 300 and len(body) > 0 and len(body) <= MAX_IMAGE_BYTES:
+                    document['ok'] = True
+                    document['image'] = bytes(body)
+            else:
+                rendered = gl.nondet.web.render(url, mode='text')
+                text = rendered if isinstance(rendered, str) else str(rendered)
+                text = ' '.join(text.split())[:MAX_PAGE_CHARS]
+                if len(text) > 0:
+                    document['ok'] = True
+                    document['text'] = text
+        except Exception:
+            document['ok'] = False
+        documents.append(document)
     return documents
 
 
 def _evidence_digest(documents: list) -> str:
+    """Digest of what the review actually saw.
+
+    The digest covers the group, url, admission decision and read result of every
+    stored entry, so two validators agree only when they admitted the same slots
+    and read them the same way. Entry text and image bytes are not hashed; the
+    prompt tells the model nothing about the difference between two bodies behind
+    the same url, and a divergent body shows up as a divergent ruling.
+    """
     parts = []
     for document in documents:
-        parts.append([document['group'], document['url'], 1 if document['ok'] else 0])
+        parts.append([
+            str(document['group']),
+            str(document['url']),
+            1 if document.get('admitted') else 0,
+            1 if document['ok'] else 0,
+        ])
     parts.sort()
     blob = json.dumps(parts, sort_keys=True).encode('utf-8')
     return hashlib.sha256(blob).hexdigest()[:24]
@@ -480,7 +536,9 @@ def _evidence_blocks(documents: list) -> list:
     for document in documents:
         header = 'SOURCE ' + str(index) + ' [' + document['group'] + '] kind=' + document['kind'] + ' label="' + str(document['label']) + '" url=' + str(document['url'])
         lines.append(header)
-        if document['ok'] and document['kind'] == 'image':
+        if not document.get('admitted'):
+            lines.append('(not fetched: this case reached the per-review fetch limit for this source type)')
+        elif document['ok'] and document['kind'] == 'image':
             lines.append('(image attached to this request)')
         elif document['ok'] and len(str(document['text'])) > 0:
             lines.append(str(document['text']))
@@ -613,7 +671,7 @@ def _leader_review(payload_json: str) -> dict:
     decision = _normalize_ruling(raw, payload)
     claim_documents = []
     for document in documents:
-        if document['group'] == 'claim':
+        if document['group'] == PRIMARY_GROUP:
             claim_documents.append(document)
     read_count = 0
     for document in claim_documents:
@@ -621,6 +679,12 @@ def _leader_review(payload_json: str) -> dict:
             read_count = read_count + 1
     decision['claim_evidence_read'] = read_count
     decision['claim_evidence_total'] = len(claim_documents)
+    admitted_count = 0
+    for document in documents:
+        if document.get('admitted'):
+            admitted_count = admitted_count + 1
+    decision['evidence_admitted'] = admitted_count
+    decision['evidence_stored'] = len(documents)
     decision['evidence_digest'] = _evidence_digest(documents)
     scan = _scan_injection(documents)
     decision['injection_scan'] = scan
@@ -637,6 +701,10 @@ def _decisions_agree(leader: dict, mine: dict) -> bool:
         if bool(leader['injection_detected']) != bool(mine['injection_detected']):
             return False
         if int(leader['claim_evidence_read']) != int(mine['claim_evidence_read']):
+            return False
+        if int(leader['evidence_admitted']) != int(mine['evidence_admitted']):
+            return False
+        if int(leader['evidence_stored']) != int(mine['evidence_stored']):
             return False
         leader_items = leader['items']
         my_items = mine['items']
@@ -680,6 +748,8 @@ def _enforce_bounds(decision: dict, items: list, deposit_atto: int, tier: str) -
         flags.append('NO_CLAIM_EVIDENCE')
     elif read_count < total_count:
         flags.append('EVIDENCE_PARTIAL')
+    if int(decision.get('evidence_admitted', 0)) < int(decision.get('evidence_stored', 0)):
+        flags.append('EVIDENCE_BUDGET')
     if tier == 'appeal':
         flags.append('APPEAL')
     cap_percent = 100
@@ -724,6 +794,8 @@ def _enforce_bounds(decision: dict, items: list, deposit_atto: int, tier: str) -
         'injection_detected': bool(decision.get('injection_detected')),
         'claim_evidence_read': read_count,
         'claim_evidence_total': total_count,
+        'evidence_admitted': int(decision.get('evidence_admitted', 0)),
+        'evidence_stored': int(decision.get('evidence_stored', 0)),
         'evidence_digest': str(decision.get('evidence_digest', '')),
     }
 
@@ -963,6 +1035,9 @@ class DepositCourt(gl.contract.Contract):
             appeal_previous_award_atto=u256(0),
             appeal_new_award_atto=u256(0),
             appeal_deadline=u256(0),
+            ruling_evidence_digest='',
+            ruling_evidence_admitted=u256(0),
+            ruling_evidence_stored=u256(0),
             created_ts=u256(now),
             funded_ts=u256(0),
             resolved_ts=u256(0),
@@ -1073,6 +1148,9 @@ class DepositCourt(gl.contract.Contract):
         lease.ruling_flags = json.dumps(list(decision['flags']), sort_keys=True)
         lease.award_total_atto = u256(int(decision['award_total_atto']))
         lease.refund_atto = u256(int(decision['refund_atto']))
+        lease.ruling_evidence_digest = str(decision.get('evidence_digest', ''))
+        lease.ruling_evidence_admitted = u256(int(decision.get('evidence_admitted', 0)))
+        lease.ruling_evidence_stored = u256(int(decision.get('evidence_stored', 0)))
         lease.resolved_ts = u256(now)
         lease.status = status
         if status == STATUS_RESOLVED:
@@ -1285,6 +1363,9 @@ class DepositCourt(gl.contract.Contract):
             'ruling_items': _json_list(lease.ruling_items),
             'ruling_summary': lease.ruling_summary,
             'ruling_flags': _flag_list(lease.ruling_flags),
+            'ruling_evidence_digest': lease.ruling_evidence_digest,
+            'ruling_evidence_admitted': int(lease.ruling_evidence_admitted),
+            'ruling_evidence_stored': int(lease.ruling_evidence_stored),
             'award_total_atto': str(int(lease.award_total_atto)),
             'refund_atto': str(int(lease.refund_atto)),
             'tenant_withdrawn': bool(lease.tenant_withdrawn),

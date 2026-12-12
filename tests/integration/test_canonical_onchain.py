@@ -57,9 +57,12 @@ MOVE_IN_URL = "https://evidence.depositcourt.example/onchain/move-in"
 MOVE_OUT_URL = "https://evidence.depositcourt.example/onchain/move-out"
 CLAIM_URL = "https://evidence.depositcourt.example/onchain/claim"
 
+CONTEST_URL = "https://evidence.depositcourt.example/onchain/tenant-rebuttal"
+
 MOVE_IN = [{"url": MOVE_IN_URL, "kind": "page", "label": "Move-in condition report"}]
 MOVE_OUT = [{"url": MOVE_OUT_URL, "kind": "page", "label": "Move-out condition report"}]
 CLAIM_PAGES = [{"url": CLAIM_URL, "kind": "page", "label": "Landlord claim dossier"}]
+CONTEST_PAGES = [{"url": CONTEST_URL, "kind": "page", "label": "Tenant rebuttal photographs"}]
 
 ITEMS = [
     {

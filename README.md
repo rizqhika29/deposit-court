@@ -15,7 +15,7 @@ validators rule on every claimed item, and GEN moves only after the case is fina
 [![Live app](https://img.shields.io/badge/live-deposit--court--frontend.vercel.app-0b5d3b?style=flat-square)](https://deposit-court-frontend.vercel.app/)
 [![GenLayer](https://img.shields.io/badge/GenLayer-studio_testnet-1f6feb?style=flat-square)](https://genlayer.com/)
 [![Contract](https://img.shields.io/badge/contract-0x56a9...beAd6-c9a24a?style=flat-square)](https://explorer-studio.genlayer.com/address/0x56a95BE5983dc099aACBD3AB06adDF71D7DbeAd6)
-[![Tests](https://img.shields.io/badge/tests-50_direct_%2B_3_live-2e7d32?style=flat-square)](tests/)
+[![Tests](https://img.shields.io/badge/tests-54_direct_%2B_4_live-2e7d32?style=flat-square)](tests/)
 [![License](https://img.shields.io/badge/license-MIT-2e7d32?style=flat-square)](LICENSE)
 
 </div>
@@ -121,9 +121,9 @@ GenLayer gives the contract an adjudication layer:
 
 The leader proposes a ruling. Validators re-run the same review and must agree on:
 
-- the evidence digest: SHA-256 over URL, kind, label, reachability, and body hash;
+- the evidence digest: SHA-256 over each source's group, url, admission decision and read result;
 - the prompt-injection flag;
-- how many claim-evidence pages were reachable;
+- how many stored sources were admitted, and how many claim-evidence pages were reachable;
 - the exact list and order of item ids;
 - every verdict (`NONE`, `PARTIAL`, `FULL`);
 - every percentage within ±10 points.
@@ -133,9 +133,11 @@ consensus-bound. Money is computed from the agreed percentages with integer arit
 `award_total + refund == deposit` holds by construction.
 
 Evidence is added in stages: move-in at creation, move-out at checkout, claim evidence with
-the claim, and contest evidence with the rebuttal. Every stage is included in the digest and
-the prompt. An appeal re-runs the same review from the stored sources and never reads the
-earlier ruling prose.
+the claim, and contest evidence with the rebuttal. All four groups are admitted into the
+primary review and into an appeal under the same round-robin fetch budget, so no group can
+starve another; a source that misses the budget is marked in the prompt and flagged
+`EVIDENCE_BUDGET` instead of disappearing. An appeal re-runs the same review from the stored
+sources and never reads the earlier ruling prose.
 
 ## What the contract enforces
 
@@ -197,7 +199,7 @@ finalization, and prints the address. Each deployment gets a fresh address; upda
 
 | Suite | What it covers |
 | --- | --- |
-| **Direct** | 50 deterministic tests: full lifecycle, every rejection path, adjudication, injection capping, unreadable evidence, quantization, validator agreement, appeals, defaults, expiry, idle release, stall fallback, and payouts. |
+| **Direct** | 54 deterministic tests: full lifecycle, every rejection path, adjudication, injection capping, unreadable evidence, contest-source admission, exhausted evidence budgets, quantization, validator agreement, appeals, defaults, expiry, idle release, stall fallback, and payouts. |
 | **Integration** | The money flows through real consensus on a fresh localnet or Studio deployment. |
 | **Canonical live** | The same flows against the deployed contract, without redeploying it. |
 
